@@ -71,6 +71,9 @@ public sealed class QueryClient(HttpClient http)
     public Task<QueryEnvelope> FetchPageAsync(string url, CancellationToken ct) =>
         GetAsync("fetch/page", [("url", url)], ct);
 
+    public Task<QueryEnvelope> SearchEventsAsync(string city, string start, string end, CancellationToken ct) =>
+        GetAsync("events/search", [("city", city), ("start", start), ("end", end)], ct);
+
     private static async Task<QueryEnvelope> ReadInvalidAsync(HttpResponseMessage response, CancellationToken ct)
     {
         try

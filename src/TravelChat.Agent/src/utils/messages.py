@@ -24,7 +24,7 @@ ARTIFACTS = "artifacts"
 ACTION = "action"
 
 
-def transcript(messages: Sequence[BaseMessage]) -> str:
+def transcript(messages: Sequence[BaseMessage], limit: int = HISTORY_LIMIT) -> str:
     lines: list[str] = []
     for message in messages:
         text = message.text.strip()
@@ -34,7 +34,7 @@ def transcript(messages: Sequence[BaseMessage]) -> str:
             lines.append(f"User: {text[:HISTORY_TEXT_LIMIT]}")
         elif isinstance(message, AIMessage):
             lines.append(f"Assistant: {text[:HISTORY_TEXT_LIMIT]}")
-    return "\n".join(lines[-HISTORY_LIMIT:])
+    return "\n".join(lines[max(len(lines) - limit, 0) :])
 
 
 def first_user_text(messages: Sequence[BaseMessage]) -> str:

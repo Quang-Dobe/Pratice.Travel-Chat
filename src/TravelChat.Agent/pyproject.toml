@@ -17,13 +17,13 @@ dependencies = [
     "langchain-mcp-adapters>=0.3,<1",
     "python-docx>=1.1,<2",
     "openpyxl>=3.1,<4",
+    "httpx>=0.28,<1",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.4,<10",
     "pytest-asyncio>=1.0,<2",
-    "httpx>=0.28,<1",
     "testcontainers[postgres]>=4.10,<5",
     "ruff>=0.12,<1",
     "mypy>=1.17,<3",

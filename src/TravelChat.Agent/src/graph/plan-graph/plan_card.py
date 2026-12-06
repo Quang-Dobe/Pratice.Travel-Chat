@@ -1,3 +1,4 @@
+import asyncio
 import copy
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -5,8 +6,9 @@ from uuid import uuid4
 
 from langgraph.config import get_stream_writer
 
+from src.briefing.card import card_briefing
 from src.graph.deps import PlannerDeps
-from src.graph.state import Picked, PlanCard, PlannerState, card_payload
+from src.graph.state import Picked, PlanCard, PlannerState, briefing_payload, card_payload
 from src.utils.geo import GEOCODE_TOOL, geocode, geocode_tool, unique_names
 from src.utils.messages import final_message
 from src.utils.tools import ToolUse, tool_use
@@ -193,11 +195,16 @@ async def run(state: PlannerState, deps: PlannerDeps) -> dict[str, Any]:
     update: dict[str, Any] = {"note": None}
     card: PlanCard | None
     calls = list(state.get("calls", []))
+    writer = get_stream_writer()
     if note and (not cards or cards[-1]["status"] == "approved"):
-        card, text = None, note
-    else:
-        card = _new_card(trip, cards, message_id)
-        destination = (trip.get("brief") or Brief()).get("destination", "")
+        writer({"event": "token", "text": note})
+        update["messages"] = [final_message(note, message_id, calls)]
+        return update
+    card = _new_card(trip, cards, message_id)
+    destination = (trip.get("brief") or Brief()).get("destination", "")
+    previous = cards[-1].get("briefing") if cards else None
+    briefing = asyncio.create_task(card_briefing(state, deps, previous))
+    try:
         calls.extend(await _place_on(card, destination, deps))
         for earlier in cards:
             earlier["status"] = "replaced"
@@ -205,10 +212,13 @@ async def run(state: PlannerState, deps: PlannerDeps) -> dict[str, Any]:
         trip["redo"] = []
         text = f"{note} {_new_text(trip, card)}" if note else _new_text(trip, card)
         update.update(cards=cards, trip=trip)
-    writer = get_stream_writer()
-    writer({"event": "token", "text": text})
-    if card is not None:
+        writer({"event": "token", "text": text})
         writer({"event": "plan_card", **card_payload(card)})
-    message = final_message(text, message_id, calls, card["id"] if card is not None else None)
-    update["messages"] = [message]
+        made = await briefing
+    finally:
+        briefing.cancel()
+    if made is not None:
+        card["briefing"] = made
+        writer({"event": "briefing", "cardId": card["id"], "briefing": briefing_payload(made)})
+    update["messages"] = [final_message(text, message_id, calls, card["id"])]
     return update

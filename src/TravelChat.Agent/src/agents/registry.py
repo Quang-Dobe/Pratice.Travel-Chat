@@ -1,4 +1,4 @@
-from src.agents import artifact, fetch, flights, hotels, places, search, weather
+from src.agents import artifact, events, fetch, flights, hotels, places, search, visa, weather
 from src.agents.base import AgentSpec, DomainAgent
 from src.providers.base import ChatProvider
 from src.settings import Settings
@@ -12,6 +12,8 @@ SPECS: tuple[AgentSpec, ...] = (
     search.SPEC,
     fetch.SPEC,
     artifact.SPEC,
+    visa.SPEC,
+    events.SPEC,
 )
 
 

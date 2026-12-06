@@ -365,6 +365,72 @@ describe('ChatPage plan card', () => {
     expect(within(lists[0] as HTMLElement).getByText('Place: Pin new')).toBeInTheDocument();
   });
 
+  it('shows the pending briefing line, then the briefing frame on the new card', async () => {
+    const next = makeCard({ id: 'new' });
+    const briefing = {
+      visa: {
+        passport: 'Vietnamese',
+        need: 'none',
+        summary: 'Visa-free for 30 days.',
+        links: [{ title: 'Embassy page', url: 'https://visa.example.com/jp' }],
+      },
+      needsNationality: false,
+      advisory: null,
+      events: [],
+    };
+    const { body, release } = gatedStream(
+      Uint8Array.from([...frame('token', { text: 'Your plan' }), ...frame('plan_card', next)]),
+      [frame('briefing', { cardId: 'new', briefing }), frame('done', {})],
+    );
+    server.use(
+      http.get('*/api/conversations/c1', () => HttpResponse.json(savedConversation)),
+      http.post(
+        '*/api/conversations/c1/messages',
+        () => new HttpResponse(body, { headers: { 'Content-Type': 'text/event-stream' } }),
+      ),
+      http.get('*/api/conversations', () => HttpResponse.json({ items: [] })),
+    );
+    renderChat('/c/c1');
+    await screen.findByText('First part second part');
+
+    await userEvent.type(screen.getByLabelText('Message'), 'Plan a trip');
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(await screen.findByText('Preparing your destination briefing…')).toBeInTheDocument();
+
+    release();
+
+    const region = await screen.findByRole('region', { name: 'Destination briefing' });
+    expect(within(region).getByText('No visa needed')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled());
+    expect(screen.queryByText('Preparing your destination briefing…')).not.toBeInTheDocument();
+  });
+
+  it('clears the pending briefing line at done when no briefing frame arrives', async () => {
+    const next = makeCard({ id: 'new' });
+    server.use(
+      http.get('*/api/conversations/c1', () => HttpResponse.json(savedConversation)),
+      http.post('*/api/conversations/c1/messages', () =>
+        eventStream([
+          frame('token', { text: 'Your plan' }),
+          frame('plan_card', next),
+          frame('done', {}),
+        ]),
+      ),
+      http.get('*/api/conversations', () => HttpResponse.json({ items: [] })),
+    );
+    renderChat('/c/c1');
+    await screen.findByText('First part second part');
+
+    await userEvent.type(screen.getByLabelText('Message'), 'Plan a trip');
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    await screen.findByRole('group', { name: 'Plan card' });
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled());
+    expect(screen.queryByText('Preparing your destination briefing…')).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Destination briefing' })).not.toBeInTheDocument();
+  });
+
   it('renders a streamed plan card, then marks the earlier card replaced after done', async () => {
     let loads = 0;
     const earlier = makeCard({ id: 'old' });

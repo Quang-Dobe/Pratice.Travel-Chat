@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator
 from typing import Any, cast
 
 import pytest
-from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
+from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -14,6 +14,8 @@ from langchain_core.messages import (
     SystemMessage,
 )
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from src.graph import welcome
@@ -34,7 +36,13 @@ class StreamingChat(BaseChatModel):
     def _llm_type(self) -> str:
         return "fake-streaming"
 
-    def _generate(self, messages: list[BaseMessage], **kwargs: Any) -> ChatResult:
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
         raise NotImplementedError
 
     async def _astream(
@@ -171,69 +179,53 @@ async def test_the_cap_keeps_exactly_what_streamed_and_the_turn_goes_on(
     assert time.monotonic() - started < 1.0
 
 
-def saved_reply() -> AIMessage:
-    return AIMessage(
-        "Here you go.",
-        id="reply-1",
-        additional_kwargs={
-            "turn_tools": [{"name": "weather__forecast"}],
-            "card_id": "card-1",
-            "sources": [{"subject": "Hotel"}],
-            "artifacts": [{"id": "a1"}],
-        },
-    )
+def test_a_conversation_with_no_reply_yet_is_on_its_first_turn() -> None:
+    assert welcome.first_turn(state_of(HumanMessage("5 days in Tokyo")))
 
 
-def test_attach_with_no_greeting_changes_nothing() -> None:
-    state = state_of(HumanMessage("hi"), saved_reply())
-
-    assert welcome.attach(state) == {}
-    assert welcome.attach(state_of(HumanMessage("hi"), saved_reply(), greeting="")) == {}
-    assert welcome.attach(state_of(HumanMessage("hi"), saved_reply(), greeting="  \n")) == {}
+def test_a_conversation_with_no_messages_is_on_its_first_turn() -> None:
+    assert welcome.first_turn(state_of())
 
 
-def test_attach_with_a_last_message_that_is_not_a_reply_changes_nothing() -> None:
-    state = state_of(saved_reply(), HumanMessage("hi"), greeting="Happy to help.")
+def test_a_conversation_with_a_saved_reply_is_not_on_its_first_turn() -> None:
+    reply = AIMessage("Sunny.")
+    state = state_of(HumanMessage("weather in Tokyo"), reply, HumanMessage("and in May?"))
 
-    assert welcome.attach(state) == {}
-
-
-def test_attach_with_no_messages_changes_nothing() -> None:
-    assert welcome.attach(state_of(greeting="Happy to help.")) == {}
+    assert not welcome.first_turn(state)
 
 
-def test_attach_copies_the_reply_with_the_greeting_and_keeps_its_id_and_kwargs() -> None:
-    reply = saved_reply()
-    state = state_of(HumanMessage("hi"), reply, greeting="Happy to help.")
+def test_a_refused_first_turn_counts_as_a_reply_so_the_next_turn_is_not_a_first_turn() -> None:
+    refusal = AIMessage("Thanks for asking! I can only help with travel and weather.")
+    state = state_of(HumanMessage("tell me a joke"), refusal, HumanMessage("weather in Tokyo"))
 
-    update = welcome.attach(state)
-
-    [copy] = update["messages"]
-    assert copy is not reply
-    assert copy.id == "reply-1"
-    assert copy.text == "Here you go."
-    assert copy.additional_kwargs == {**reply.additional_kwargs, welcome.GREETING: "Happy to help."}
-    assert welcome.GREETING not in reply.additional_kwargs
+    assert not welcome.first_turn(state)
 
 
-async def test_the_copy_replaces_the_reply_in_the_thread_instead_of_adding_a_second_one() -> None:
-    async def reply_node(state: PlannerState) -> dict[str, Any]:
-        return {"messages": [saved_reply()]}
+def test_the_greeting_is_no_longer_attached_to_the_reply() -> None:
+    assert not hasattr(welcome, "attach")
 
-    async def attach_node(state: PlannerState) -> dict[str, Any]:
-        return welcome.attach(state)
+
+async def test_the_greeting_is_checkpointed_by_the_welcome_node_when_a_later_node_fails() -> None:
+    deps = deps_for(WelcomeProvider("Happy to help."))
+
+    async def welcome_node(state: PlannerState) -> dict[str, Any]:
+        return await welcome.run(state, deps)
+
+    async def failing_node(state: PlannerState) -> dict[str, Any]:
+        raise RuntimeError("answer down")
 
     builder = StateGraph(PlannerState)
-    builder.add_node("reply", reply_node)
-    builder.add_node("attach", attach_node)
-    builder.add_edge(START, "reply")
-    builder.add_edge("reply", "attach")
-    builder.add_edge("attach", END)
-    graph = builder.compile()
+    builder.add_node("welcome", welcome_node)
+    builder.add_node("answer", failing_node)
+    builder.add_edge(START, "welcome")
+    builder.add_edge("welcome", "answer")
+    builder.add_edge("answer", END)
+    graph = builder.compile(checkpointer=InMemorySaver())
+    config: RunnableConfig = {"configurable": {"thread_id": "welcome-then-failure"}}
 
-    result = await graph.ainvoke(state_of(HumanMessage("hi"), greeting="Happy to help."))
+    with pytest.raises(RuntimeError, match="answer down"):
+        await graph.ainvoke(state_of(HumanMessage("hi")), config)
 
-    replies = [message for message in result["messages"] if isinstance(message, AIMessage)]
-    assert len(result["messages"]) == 2
-    assert [reply.id for reply in replies] == ["reply-1"]
-    assert replies[0].additional_kwargs[welcome.GREETING] == "Happy to help."
+    saved = await graph.aget_state(config)
+    assert saved.values["greeting"] == "Happy to help."
+    assert [type(message) for message in saved.values["messages"]] == [HumanMessage]

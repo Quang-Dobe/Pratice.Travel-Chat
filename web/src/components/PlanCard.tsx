@@ -22,6 +22,7 @@ import {
   type Picked,
   type PlanCard as PlanCardData,
 } from '../api/schemas';
+import { Briefing } from './Briefing';
 import { PlanMap } from './PlanMap';
 
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
@@ -97,6 +98,20 @@ function OptionList({ label, heading, icon, options, value, disabled, onChange }
       </RadioGroup>
     </Box>
   );
+}
+
+function BriefingBlock({ card }: { card: PlanCardData }) {
+  if (card.briefing) {
+    return <Briefing briefing={card.briefing} />;
+  }
+  if (card.briefingPending) {
+    return (
+      <Typography role="status" variant="body2" color="text.secondary">
+        Preparing your destination briefing…
+      </Typography>
+    );
+  }
+  return null;
 }
 
 type PlanCardProps = {
@@ -203,6 +218,8 @@ export function PlanCard({ card, picked, interactive, showMap = false, onPick }:
             </Alert>
           )}
         </Box>
+
+        <BriefingBlock card={card} />
       </Stack>
     </Paper>
   );

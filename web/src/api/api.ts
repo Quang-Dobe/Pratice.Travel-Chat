@@ -6,6 +6,8 @@ import {
   ConversationList,
   ConversationSchema,
   Me,
+  MeProfile,
+  type Profile,
   SessionTimeLeft,
   StarterSetting,
   Starters,
@@ -48,8 +50,10 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   return response;
 }
 
+const ME_PATH = '/api/users/me';
+
 export async function getMe(): Promise<Me> {
-  const response = await apiFetch('/api/users/me');
+  const response = await apiFetch(ME_PATH);
   return Me.parse(await response.json());
 }
 
@@ -107,6 +111,30 @@ export async function setStarters(enabled: boolean): Promise<boolean> {
 
 export async function clearStarters(): Promise<void> {
   await apiFetch('/api/conversations/starters/history', { method: 'DELETE' });
+}
+
+function cleanedField(value: string | null): string | null {
+  return value?.trim() || null;
+}
+
+export async function getProfile(signal?: AbortSignal): Promise<Profile> {
+  const response = await apiFetch(ME_PATH, { signal: signal ?? null });
+  return MeProfile.parse(await response.json()).profile;
+}
+
+export async function saveProfile(profile: Profile): Promise<Profile> {
+  const body: Profile = {
+    nationality: cleanedField(profile.nationality),
+    secondPassport: cleanedField(profile.secondPassport),
+    homeCity: cleanedField(profile.homeCity),
+    language: cleanedField(profile.language),
+  };
+  const response = await apiFetch(ME_PATH, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return MeProfile.parse(await response.json()).profile;
 }
 
 async function* streamEvents(

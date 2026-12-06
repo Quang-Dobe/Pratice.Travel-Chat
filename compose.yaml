@@ -90,6 +90,7 @@ services:
       AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
       AZURE_OPENAI_API_VERSION: ${AZURE_OPENAI_API_VERSION:-}
       MCP_URL: http://q-mcp:8080/mcp
+      USER_URL: http://q-user:8080
     depends_on:
       postgres:
         condition: service_healthy
@@ -126,6 +127,9 @@ services:
       ProviderKeys__places__geoapify: ${GEOAPIFY_API_KEY:-}
       ProviderKeys__search__serpapi: ${SERPAPI_API_KEY:-}
       ProviderKeys__geocode__geoapify: ${GEOAPIFY_API_KEY:-}
+      ProviderKeys__events__serpapi: ${SERPAPI_API_KEY:-}
+      ProviderKeys__events__ticketmaster: ${TICKETMASTER_API_KEY:-}
+      ProviderKeys__events__predicthq: ${PREDICTHQ_API_KEY:-}
     depends_on:
       redis:
         condition: service_healthy

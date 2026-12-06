@@ -2,10 +2,11 @@ from fastapi import APIRouter, Request, Response, status
 from pydantic import BaseModel, StrictBool
 
 from src.auth import CurrentUserDep
+from src.chat_summary import repository as chat_repository
 from src.starters import repository
-from src.starters.pills import starter_texts
+from src.starters.pills import distinct_starters
 
-STARTER_LIMIT = 5
+CHAT_STARTER_LIMIT = 3
 
 router = APIRouter(prefix="/conversations/starters", tags=["starters"])
 
@@ -25,8 +26,8 @@ async def get_starters(request: Request, user: CurrentUserDep) -> Starters:
     enabled = await repository.get_enabled(pool, user.uid)
     if not enabled:
         return Starters(enabled=False, items=[])
-    rows = await repository.newest_summaries(pool, user.uid, STARTER_LIMIT)
-    return Starters(enabled=True, items=starter_texts(rows))
+    newest = await chat_repository.newest_starters(pool, user.uid, CHAT_STARTER_LIMIT)
+    return Starters(enabled=True, items=distinct_starters(newest))
 
 
 @router.put("/setting")
@@ -39,5 +40,7 @@ async def put_setting(
 
 @router.delete("/history", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_history(request: Request, user: CurrentUserDep) -> Response:
-    await repository.clear_summaries(request.app.state.pool, user.uid)
+    pool = request.app.state.pool
+    await request.app.state.summaries.settle(user.uid)
+    await chat_repository.clear(pool, user.uid)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

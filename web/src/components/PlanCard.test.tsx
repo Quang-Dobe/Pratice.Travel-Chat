@@ -2,7 +2,13 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { NO_FORECAST, type Picked, type PlanCard as PlanCardData } from '../api/schemas';
+import {
+  type Briefing,
+  NO_FORECAST,
+  type Picked,
+  type PlanCard as PlanCardData,
+  type VisaNeed,
+} from '../api/schemas';
 import { makeCard } from '../test/planCard';
 import { PlanCard } from './PlanCard';
 
@@ -64,6 +70,45 @@ const baseCard: PlanCardData = makeCard({
     overBudget: false,
   },
 });
+
+const briefing: Briefing = {
+  visa: {
+    passport: 'Vietnamese',
+    need: 'none',
+    summary: 'Visa-free for 30 days.',
+    links: [{ title: 'Embassy page', url: 'https://visa.example.com/jp' }],
+  },
+  needsNationality: false,
+  advisory: {
+    issuer: 'US State Department',
+    summary: 'Exercise normal precautions.',
+    links: [{ title: 'Advisory page', url: 'https://advisory.example.com/jp' }],
+  },
+  events: [
+    {
+      name: 'Lantern Festival',
+      date: '2026-11-02',
+      place: 'Ueno Park',
+      url: 'https://events.example.com/lantern',
+    },
+    {
+      name: 'Food Fair',
+      date: '2026-11-03',
+      place: 'Shibuya Hall',
+      url: 'https://events.example.com/food',
+    },
+  ],
+};
+
+const emptyBriefing: Briefing = {
+  visa: null,
+  needsNationality: false,
+  advisory: null,
+  events: [],
+};
+
+const OFFICIAL_NOTE = 'Not official advice — check official sources';
+const UNAVAILABLE = 'Not available right now.';
 
 function Harness({
   card = baseCard,
@@ -238,5 +283,116 @@ describe('PlanCard', () => {
     expect(screen.getByRole('radio', { name: 'Hotel two' })).toBeDisabled();
     expect(screen.getByText('Total $1,780.00 of $600.00 budget')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent(/over budget/i);
+  });
+
+  it('shows the visa, advisory and events with their links and the official-sources note', () => {
+    render(<Harness card={{ ...baseCard, briefing }} />);
+
+    const block = screen.getByRole('region', { name: 'Destination briefing' });
+    expect(within(block).getByText('No visa needed')).toBeInTheDocument();
+    expect(within(block).getByText('Passport: Vietnamese')).toBeInTheDocument();
+    expect(within(block).getByText('Visa-free for 30 days.')).toBeInTheDocument();
+    expect(within(block).getByText('Issued by US State Department')).toBeInTheDocument();
+    expect(within(block).getByText('Exercise normal precautions.')).toBeInTheDocument();
+    expect(within(block).getByText('2026-11-02')).toBeInTheDocument();
+    expect(within(block).getByText('Ueno Park')).toBeInTheDocument();
+    expect(within(block).getByText('2026-11-03')).toBeInTheDocument();
+    expect(within(block).getByText('Shibuya Hall')).toBeInTheDocument();
+    expect(within(block).getByText(OFFICIAL_NOTE)).toBeInTheDocument();
+    expect(within(block).queryByText(UNAVAILABLE)).not.toBeInTheDocument();
+    expect(
+      within(block)
+        .getAllByRole('link')
+        .map((link) => [link.textContent, link.getAttribute('href')]),
+    ).toEqual([
+      ['Embassy page', 'https://visa.example.com/jp'],
+      ['Advisory page', 'https://advisory.example.com/jp'],
+      ['Lantern Festival', 'https://events.example.com/lantern'],
+      ['Food Fair', 'https://events.example.com/food'],
+    ]);
+  });
+
+  it('opens every briefing link in a new tab without an opener', () => {
+    render(<Harness card={{ ...baseCard, briefing }} />);
+
+    const block = screen.getByRole('region', { name: 'Destination briefing' });
+    const links = within(block).getAllByRole('link');
+    expect(links).toHaveLength(4);
+    for (const link of links) {
+      expect(link).toHaveAttribute('target', '_blank');
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    }
+  });
+
+  it('labels each visa need', () => {
+    const labels: [VisaNeed, string][] = [
+      ['none', 'No visa needed'],
+      ['evisa', 'eVisa or ETA needed'],
+      ['on_arrival', 'Visa on arrival'],
+      ['required', 'Visa required'],
+      ['unknown', 'Visa rule unclear'],
+    ];
+    for (const [need, label] of labels) {
+      const visa = { passport: 'Vietnamese', summary: 'Rule.', links: [], need };
+      const { unmount } = render(
+        <Harness card={{ ...baseCard, briefing: { ...emptyBriefing, visa } }} />,
+      );
+
+      const block = screen.getByRole('region', { name: 'Destination briefing' });
+      expect(within(block).getByText(label)).toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it('asks the user to add a nationality when none is known', () => {
+    render(
+      <Harness card={{ ...baseCard, briefing: { ...emptyBriefing, needsNationality: true } }} />,
+    );
+
+    const block = screen.getByRole('region', { name: 'Destination briefing' });
+    expect(within(block).getByText('Add your nationality in Profile')).toBeInTheDocument();
+    expect(within(block).getAllByText(UNAVAILABLE)).toHaveLength(2);
+    expect(within(block).getByText(OFFICIAL_NOTE)).toBeInTheDocument();
+  });
+
+  it('marks every missing part as not available and still shows the official-sources note', () => {
+    render(<Harness card={{ ...baseCard, briefing: emptyBriefing }} />);
+
+    const block = screen.getByRole('region', { name: 'Destination briefing' });
+    expect(within(block).getAllByText(UNAVAILABLE)).toHaveLength(3);
+    expect(within(block).queryByText('Add your nationality in Profile')).not.toBeInTheDocument();
+    expect(within(block).queryByRole('link')).not.toBeInTheDocument();
+    expect(within(block).getByText(OFFICIAL_NOTE)).toBeInTheDocument();
+  });
+
+  it('marks only the missing part when the other parts are there', () => {
+    render(<Harness card={{ ...baseCard, briefing: { ...briefing, advisory: null } }} />);
+
+    const block = screen.getByRole('region', { name: 'Destination briefing' });
+    expect(within(block).getAllByText(UNAVAILABLE)).toHaveLength(1);
+    expect(within(block).getByText('No visa needed')).toBeInTheDocument();
+    expect(within(block).getByRole('link', { name: 'Lantern Festival' })).toBeInTheDocument();
+  });
+
+  it('shows no briefing block and no pending line when the card has no briefing', () => {
+    render(<Harness />);
+
+    expect(screen.queryByRole('region', { name: 'Destination briefing' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.queryByText('Preparing your destination briefing…')).not.toBeInTheDocument();
+  });
+
+  it('shows the pending line while the briefing is being prepared', () => {
+    render(<Harness card={{ ...baseCard, briefingPending: true }} />);
+
+    expect(screen.getByRole('status')).toHaveTextContent('Preparing your destination briefing…');
+    expect(screen.queryByRole('region', { name: 'Destination briefing' })).not.toBeInTheDocument();
+  });
+
+  it('shows the briefing instead of the pending line once it has arrived', () => {
+    render(<Harness card={{ ...baseCard, briefing, briefingPending: true }} />);
+
+    expect(screen.getByRole('region', { name: 'Destination briefing' })).toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 });

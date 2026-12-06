@@ -73,4 +73,11 @@ def get_current_user(
         raise _unauthorized() from None
 
 
+def get_bearer_token(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+) -> str | None:
+    return credentials.credentials if credentials is not None else None
+
+
 CurrentUserDep = Annotated[CurrentUser, Depends(get_current_user)]
+BearerTokenDep = Annotated[str | None, Depends(get_bearer_token)]

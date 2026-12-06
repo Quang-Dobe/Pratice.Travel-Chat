@@ -107,6 +107,53 @@ export const PlanBudget = z.object({
 });
 export type PlanBudget = z.infer<typeof PlanBudget>;
 
+const MAX_BRIEF_LINKS = 3;
+
+export const BriefLink = z.object({ title: z.string(), url: z.string() });
+export type BriefLink = z.infer<typeof BriefLink>;
+
+const BriefLinks = z
+  .array(BriefLink)
+  .default([])
+  .transform((links) => links.filter((link) => isHttpsUrl(link.url)).slice(0, MAX_BRIEF_LINKS));
+
+export const VisaNeed = z.enum(['none', 'evisa', 'on_arrival', 'required', 'unknown']);
+export type VisaNeed = z.infer<typeof VisaNeed>;
+
+export const Visa = z.object({
+  passport: z.string(),
+  need: VisaNeed,
+  summary: z.string(),
+  links: BriefLinks,
+});
+export type Visa = z.infer<typeof Visa>;
+
+export const Advisory = z.object({
+  issuer: z.string(),
+  summary: z.string(),
+  links: BriefLinks,
+});
+export type Advisory = z.infer<typeof Advisory>;
+
+export const BriefingEvent = z.object({
+  name: z.string(),
+  date: z.string(),
+  place: z.string(),
+  url: z.string(),
+});
+export type BriefingEvent = z.infer<typeof BriefingEvent>;
+
+export const Briefing = z.object({
+  visa: Visa.nullable().default(null),
+  needsNationality: z.boolean().default(false),
+  advisory: Advisory.nullable().default(null),
+  events: z
+    .array(BriefingEvent)
+    .default([])
+    .transform((events) => events.filter((event) => isHttpsUrl(event.url))),
+});
+export type Briefing = z.infer<typeof Briefing>;
+
 export const PlanCard = z.object({
   id: z.string(),
   status: z.enum(['open', 'approved', 'replaced']),
@@ -116,8 +163,9 @@ export const PlanCard = z.object({
   days: z.array(PlanDay),
   budget: PlanBudget,
   reviewPins: z.array(ReviewPin).default([]),
+  briefing: Briefing.nullable().default(null),
 });
-export type PlanCard = z.infer<typeof PlanCard>;
+export type PlanCard = z.infer<typeof PlanCard> & { briefingPending?: boolean };
 
 export const Pill = z.object({
   text: z.string(),
@@ -134,6 +182,18 @@ export const Starters = z.object({
 export type Starters = z.infer<typeof Starters>;
 
 export const StarterSetting = z.object({ enabled: z.boolean() });
+
+const ProfileField = z.string().nullable().default(null);
+
+export const Profile = z.object({
+  nationality: ProfileField,
+  secondPassport: ProfileField,
+  homeCity: ProfileField,
+  language: ProfileField,
+});
+export type Profile = z.infer<typeof Profile>;
+
+export const MeProfile = z.object({ profile: Profile });
 
 export type Action =
   | { type: 'approve'; cardId: string; flightId: string; hotelId: string }
@@ -179,7 +239,8 @@ const MessageSchema = z.object({
   sources: SourceList,
   artifacts: z.array(ArtifactItem).default([]),
 });
-export type Message = Omit<z.infer<typeof MessageSchema>, 'sources' | 'artifacts'> & {
+export type Message = Omit<z.infer<typeof MessageSchema>, 'planCard' | 'sources' | 'artifacts'> & {
+  planCard: PlanCard | null;
   sources?: SourceItem[];
   artifacts?: ArtifactItem[];
 };

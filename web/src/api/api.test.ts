@@ -5,9 +5,11 @@ import {
   ApiError,
   clearStarters,
   getConversation,
+  getProfile,
   getStarters,
   loadAppData,
   NotInvitedError,
+  saveProfile,
   sendMessage,
   setStarters,
   UnauthorizedError,
@@ -50,6 +52,7 @@ const planCard = {
     },
   ],
   reviewPins: [],
+  briefing: null,
   budget: {
     flightUsd: 400,
     hotelUsd: 400,
@@ -278,6 +281,134 @@ describe('parseSseFrames', () => {
         ),
       ).toThrow();
     }
+  });
+
+  it('parses a briefing event and keeps only the fields the card shows', () => {
+    const briefing = {
+      visa: {
+        passport: 'Vietnamese',
+        need: 'none',
+        kind: 'visa-free',
+        summary: 'Visa-free for 30 days.',
+        links: [{ title: 'Embassy page', url: 'https://visa.example.com/jp' }],
+      },
+      needsNationality: false,
+      advisory: {
+        issuer: 'US State Department',
+        summary: 'Exercise normal precautions.',
+        links: [{ title: 'Advisory page', url: 'https://advisory.example.com/jp' }],
+      },
+      events: [
+        {
+          name: 'Lantern Festival',
+          date: '2026-11-02',
+          place: 'Ueno Park',
+          url: 'https://events.example.com/lantern',
+          source: 'ticketmaster',
+        },
+      ],
+    };
+
+    const { events } = parseSseFrames(
+      `event: briefing\ndata: ${JSON.stringify({ cardId: 'card1', briefing })}\n\n`,
+    );
+
+    expect(events).toEqual([
+      {
+        type: 'briefing',
+        cardId: 'card1',
+        briefing: {
+          visa: {
+            passport: 'Vietnamese',
+            need: 'none',
+            summary: 'Visa-free for 30 days.',
+            links: [{ title: 'Embassy page', url: 'https://visa.example.com/jp' }],
+          },
+          needsNationality: false,
+          advisory: briefing.advisory,
+          events: [
+            {
+              name: 'Lantern Festival',
+              date: '2026-11-02',
+              place: 'Ueno Park',
+              url: 'https://events.example.com/lantern',
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it('defaults the parts a briefing event leaves out', () => {
+    const { events } = parseSseFrames(
+      'event: briefing\ndata: {"cardId":"card1","briefing":{"needsNationality":true}}\n\n',
+    );
+
+    expect(events).toEqual([
+      {
+        type: 'briefing',
+        cardId: 'card1',
+        briefing: { visa: null, needsNationality: true, advisory: null, events: [] },
+      },
+    ]);
+  });
+
+  it('drops non-https briefing links and events and caps each link list at three', () => {
+    const links = [
+      { title: 'One', url: 'https://example.com/1' },
+      { title: 'Plain', url: 'http://example.com/2' },
+      { title: 'Script', url: 'javascript:alert(1)' },
+      { title: 'Two', url: 'https://example.com/3' },
+      { title: 'Three', url: 'https://example.com/4' },
+      { title: 'Four', url: 'https://example.com/5' },
+    ];
+    const briefing = {
+      visa: { passport: 'Vietnamese', need: 'evisa', summary: 'Apply online.', links },
+      advisory: { issuer: 'UK FCDO', summary: 'Be careful.', links },
+      events: [
+        { name: 'Good', date: '2026-11-02', place: 'Park', url: 'https://events.example.com/a' },
+        { name: 'Plain', date: '2026-11-03', place: 'Hall', url: 'http://events.example.com/b' },
+        { name: 'Script', date: '2026-11-04', place: 'Hall', url: 'javascript:alert(1)' },
+      ],
+    };
+
+    const { events } = parseSseFrames(
+      `event: briefing\ndata: ${JSON.stringify({ cardId: 'card1', briefing })}\n\n`,
+    );
+
+    const parsed = events[0];
+    if (parsed?.type !== 'briefing') {
+      throw new Error('expected a briefing event');
+    }
+    const expectedLinks = [
+      { title: 'One', url: 'https://example.com/1' },
+      { title: 'Two', url: 'https://example.com/3' },
+      { title: 'Three', url: 'https://example.com/4' },
+    ];
+    expect(parsed.briefing.visa?.links).toEqual(expectedLinks);
+    expect(parsed.briefing.advisory?.links).toEqual(expectedLinks);
+    expect(parsed.briefing.events).toEqual([
+      { name: 'Good', date: '2026-11-02', place: 'Park', url: 'https://events.example.com/a' },
+    ]);
+  });
+
+  it('rejects a briefing event with an unknown visa need', () => {
+    const briefing = {
+      visa: { passport: 'Vietnamese', need: 'maybe', summary: 'x', links: [] },
+    };
+    const frame = `event: briefing\ndata: ${JSON.stringify({ cardId: 'card1', briefing })}\n\n`;
+
+    expect(() => parseSseFrames(frame)).toThrow();
+  });
+
+  it('parses a briefing carried on a plan card event', () => {
+    const briefing = { visa: null, needsNationality: true, advisory: null, events: [] };
+
+    const { events } = parseSseFrames(
+      `event: plan_card\ndata: ${JSON.stringify({ ...planCard, briefing })}\n\n`,
+    );
+
+    expect(events).toEqual([{ type: 'plan_card', card: { ...planCard, briefing } }]);
   });
 
   it('parses the map fields of a plan card', () => {
@@ -529,6 +660,98 @@ describe('starters', () => {
 
     await expect(clearStarters()).resolves.toBeUndefined();
     expect(method).toBe('DELETE');
+  });
+});
+
+describe('profile', () => {
+  const me = { id: 'u1', name: 'Ada', email: 'ada@example.com' };
+
+  it('gets the profile from GET /users/me and turns a missing field into null', async () => {
+    let method = '';
+    server.use(
+      http.get('*/api/users/me', ({ request }) => {
+        method = request.method;
+        return HttpResponse.json({
+          ...me,
+          profile: { nationality: 'Vietnamese', homeCity: 'Hanoi' },
+        });
+      }),
+    );
+
+    expect(await getProfile()).toEqual({
+      nationality: 'Vietnamese',
+      secondPassport: null,
+      homeCity: 'Hanoi',
+      language: null,
+    });
+    expect(method).toBe('GET');
+  });
+
+  it('rejects a profile payload of the wrong shape', async () => {
+    server.use(
+      http.get('*/api/users/me', () => HttpResponse.json({ ...me, profile: { nationality: 7 } })),
+    );
+
+    await expect(getProfile()).rejects.toThrow();
+  });
+
+  it('rejects a user payload without a profile', async () => {
+    server.use(http.get('*/api/users/me', () => HttpResponse.json(me)));
+
+    await expect(getProfile()).rejects.toThrow();
+  });
+
+  it('puts trimmed json to /users/me, sends blanks as null and returns the stored profile', async () => {
+    let method = '';
+    let received: unknown;
+    server.use(
+      http.put('*/api/users/me', async ({ request }) => {
+        method = request.method;
+        received = await request.json();
+        return HttpResponse.json({
+          ...me,
+          profile: {
+            nationality: 'Vietnamese',
+            secondPassport: null,
+            homeCity: 'Hanoi',
+            language: null,
+          },
+        });
+      }),
+    );
+
+    const saved = await saveProfile({
+      nationality: '  Vietnamese ',
+      secondPassport: '   ',
+      homeCity: 'Hanoi',
+      language: null,
+    });
+
+    expect(method).toBe('PUT');
+    expect(received).toEqual({
+      nationality: 'Vietnamese',
+      secondPassport: null,
+      homeCity: 'Hanoi',
+      language: null,
+    });
+    expect(saved).toEqual({
+      nationality: 'Vietnamese',
+      secondPassport: null,
+      homeCity: 'Hanoi',
+      language: null,
+    });
+  });
+
+  it('surfaces a 422 on save as ApiError with the status', async () => {
+    server.use(
+      http.put('*/api/users/me', () =>
+        HttpResponse.json({ title: 'Profile is invalid', status: 422 }, { status: 422 }),
+      ),
+    );
+
+    await expect(
+      saveProfile({ nationality: 'x', secondPassport: null, homeCity: null, language: null }),
+    ).rejects.toMatchObject({ name: 'ApiError', status: 422 });
   });
 });
 

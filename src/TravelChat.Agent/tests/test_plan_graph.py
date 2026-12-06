@@ -26,7 +26,7 @@ from src.graph.builder import ChatGraph, build_graph, thread_config
 from src.graph.classify import Classification
 from src.graph.deps import PlannerDeps
 from src.graph.state import PlannerState
-from src.graph.suggest import Pills
+from src.graph.suggest import FollowUps, Pills
 from src.settings import Settings, Tier
 from src.utils.geo import geocode
 from src.utils.messages import parse_options
@@ -238,6 +238,13 @@ class Scenario:
         self.config = thread_config(uuid4(), uuid4())
         self.provider.scripts["low"].append(AIMessage("Tokyo trip"))
         self.provider.queues["Pills"] = [Pills(items=["Cheaper hotel", "Add places"])]
+        self.provider.queues["FollowUps"] = [
+            FollowUps(
+                deeper="Plan a trip",
+                earlier_topic="Check flights",
+                new_topic="Find a hotel",
+            )
+        ]
         self.draft_stops([])
 
     def draft_stops(self, stops: list[str]) -> None:
@@ -367,7 +374,11 @@ async def test_missing_origin_is_asked_before_anything_is_searched() -> None:
     assert values.get("cards", []) == []
     assert scenario.calls == []
     assert of_kind(events, "plan_card") == []
-    assert [pill["action"] for pill in of_kind(events, "pills")[0]["items"]] == [None, None]
+    assert of_kind(events, "pills")[0]["items"] == [
+        {"text": "Plan a trip", "action": None},
+        {"text": "Check flights", "action": None},
+        {"text": "Find a hotel", "action": None},
+    ]
 
 
 async def test_answering_the_origin_runs_every_part_in_order_and_shows_one_card() -> None:
@@ -481,7 +492,7 @@ async def test_approve_records_the_picks_and_confirms_with_both_links() -> None:
     assert "https://hotel.example/h3" in text
     assert "".join(e["text"] for e in of_kind(events, "token")) == text
     assert of_kind(events, "plan_card") == []
-    assert [pill["action"] for pill in of_kind(events, "pills")[0]["items"]] == [None, None]
+    assert [pill["action"] for pill in of_kind(events, "pills")[0]["items"]] == [None] * 3
     assert scenario.provider.structured_calls.count("Classification") == 1
 
 
@@ -576,7 +587,7 @@ async def test_reject_asks_what_to_change_and_searches_nothing() -> None:
     assert values["cards"][0]["status"] == "open"
     assert len(scenario.calls) == searches
     assert of_kind(events, "plan_card") == []
-    assert [pill["action"] for pill in of_kind(events, "pills")[0]["items"]] == [None, None]
+    assert [pill["action"] for pill in of_kind(events, "pills")[0]["items"]] == [None] * 3
 
 
 async def test_a_hotel_change_redoes_only_the_hotels_and_keeps_flights_and_days() -> None:
@@ -820,7 +831,7 @@ async def test_a_missing_hotel_key_leaves_hotels_empty_with_a_notice_and_no_appr
     assert [option["id"] for option in card["flights"]] == ["f1", "f2", "f3"]
     assert {"event": "notice", "message": message} in events
     assert "Sorry, I could not find hotel options right now." in values["messages"][-1].text
-    assert [pill["action"] for pill in of_kind(events, "pills")[0]["items"]] == [None, None]
+    assert [pill["action"] for pill in of_kind(events, "pills")[0]["items"]] == [None] * 3
 
 
 def test_build_days_places_each_draft_on_its_date_and_leaves_a_missing_date_empty() -> None:

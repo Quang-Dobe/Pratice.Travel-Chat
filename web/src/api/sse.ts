@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   ArtifactItem,
+  Briefing,
   Pill,
   PlanCard,
   ReviewPin,
@@ -16,6 +17,7 @@ const ToolCallData = z.object({ kind: z.string(), name: z.string(), status: Tool
 const PillsData = z.object({ items: z.array(Pill) });
 const NoticeData = z.object({ message: z.string() });
 const MapPinsData = z.object({ cardId: z.string(), pins: z.array(ReviewPin) });
+const BriefingData = z.object({ cardId: z.string(), briefing: Briefing });
 
 export type StreamEvent =
   | { type: 'token'; text: string }
@@ -24,6 +26,7 @@ export type StreamEvent =
   | { type: 'pills'; items: Pill[] }
   | { type: 'notice'; message: string }
   | { type: 'map_pins'; cardId: string; pins: ReviewPin[] }
+  | { type: 'briefing'; cardId: string; briefing: Briefing }
   | { type: 'sources'; items: SourceItem[] }
   | { type: 'artifact'; artifact: ArtifactItem }
   | { type: 'done' };
@@ -35,6 +38,7 @@ const EVENT_PARSERS = new Map<string, (payload: unknown) => StreamEvent>([
   ['pills', (payload) => ({ type: 'pills', items: PillsData.parse(payload).items })],
   ['notice', (payload) => ({ type: 'notice', message: NoticeData.parse(payload).message })],
   ['map_pins', (payload) => ({ type: 'map_pins', ...MapPinsData.parse(payload) })],
+  ['briefing', (payload) => ({ type: 'briefing', ...BriefingData.parse(payload) })],
   ['sources', (payload) => ({ type: 'sources', items: SourcesData.parse(payload).items })],
   ['artifact', (payload) => ({ type: 'artifact', artifact: ArtifactItem.parse(payload) })],
   [

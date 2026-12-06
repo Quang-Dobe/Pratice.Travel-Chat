@@ -28,9 +28,10 @@ from src.graph.classify import TITLE_PROMPT, Classification
 from src.graph.deps import PlannerDeps
 from src.graph.refuse import REFUSAL
 from src.graph.state import PlannerState
-from src.graph.suggest import FALLBACK, Pills
+from src.graph.suggest import FALLBACK, FollowUps, fill_slots
 from src.graph.welcome import WELCOME_PROMPT
 from src.settings import Settings, Tier
+from src.utils.messages import transcript
 from src.utils.modules import load
 from src.utils.tools import Tools, calculator, time_tool, with_events
 
@@ -205,7 +206,13 @@ class Chat:
         self.graph: ChatGraph = build_graph(InMemorySaver(), self.deps)
         self.config = thread_config(uuid4(), uuid4())
         self.provider.scripts["low"].append(AIMessage("Tokyo weather"))
-        self.provider.queues["Pills"] = [Pills(items=["Plan a trip", "Check flights"])]
+        self.provider.queues["FollowUps"] = [
+            FollowUps(
+                deeper="Plan a trip",
+                earlier_topic="Check flights",
+                new_topic="Find a hotel",
+            )
+        ]
 
     def classify(self, *items: Turn) -> None:
         queue_turns(self.provider.queues, *items)
@@ -294,6 +301,7 @@ async def test_a_plain_weather_question_is_answered_through_the_weather_agent() 
         "items": [
             {"text": "Plan a trip", "action": None},
             {"text": "Check flights", "action": None},
+            {"text": "Find a hotel", "action": None},
         ],
     }
 
@@ -392,20 +400,119 @@ async def test_pills_come_last_on_every_on_topic_turn() -> None:
         events = await chat.say(text)
         assert events[-1]["event"] == "pills"
         assert len(of_kind(events, "pills")) == 1
-        assert len(events[-1]["items"]) == 2
+        assert len(events[-1]["items"]) == 3
 
 
-async def test_pills_fall_back_to_a_drill_down_set_when_the_model_fails() -> None:
+async def test_the_three_pills_follow_the_slot_order_deeper_earlier_then_new() -> None:
     chat = Chat()
     chat.classify(classification(verdict="weather"))
-    chat.provider.queues["Pills"] = [RuntimeError("down")]
+    chat.provider.queues["FollowUps"] = [
+        FollowUps(
+            deeper="What should I pack for Tokyo?",
+            earlier_topic="Show me Kyoto weather again",
+            new_topic="Try a trip to Lisbon",
+        )
+    ]
     chat.provider.scripts["answer"].append(AIMessage("Sunny."))
 
     events = await chat.say("weather in Tokyo")
 
     items = of_kind(events, "pills")[0]["items"]
-    assert [item["text"] for item in items] == list(FALLBACK[:2])
+    assert items == [
+        {"text": "What should I pack for Tokyo?", "action": None},
+        {"text": "Show me Kyoto weather again", "action": None},
+        {"text": "Try a trip to Lisbon", "action": None},
+    ]
+    assert (await chat.values())["pills"] == items
+    assert chat.provider.structured_calls[-1] == "FollowUps"
+
+
+async def test_a_blank_or_repeated_slot_is_filled_by_the_first_unused_fixed_pill() -> None:
+    chat = Chat()
+    chat.classify(classification(verdict="weather"))
+    chat.provider.queues["FollowUps"] = [
+        FollowUps(deeper="Go deeper", earlier_topic="  ", new_topic="go DEEPER")
+    ]
+    chat.provider.scripts["answer"].append(AIMessage("Sunny."))
+
+    events = await chat.say("weather in Tokyo")
+
+    items = of_kind(events, "pills")[0]["items"]
+    assert [item["text"] for item in items] == ["Go deeper", FALLBACK[0], FALLBACK[1]]
     assert all(item["action"] is None for item in items)
+
+
+async def test_pills_fall_back_to_the_three_fixed_ones_when_the_model_fails() -> None:
+    chat = Chat()
+    chat.classify(classification(verdict="weather"))
+    chat.provider.queues["FollowUps"] = [RuntimeError("down")]
+    chat.provider.scripts["answer"].append(AIMessage("Sunny."))
+
+    events = await chat.say("weather in Tokyo")
+
+    items = of_kind(events, "pills")[0]["items"]
+    assert [item["text"] for item in items] == list(FALLBACK)
+    assert all(item["action"] is None for item in items)
+
+
+@pytest.mark.parametrize(
+    ("slots", "expected"),
+    [
+        (("A", "B", "C"), ["A", "B", "C"]),
+        ((" A ", "B ", " C"), ["A", "B", "C"]),
+        (("", "", ""), list(FALLBACK)),
+        (("A", "", "C"), ["A", FALLBACK[0], "C"]),
+        (("A", "a", "A "), ["A", FALLBACK[0], FALLBACK[1]]),
+        ((FALLBACK[0], "", ""), [FALLBACK[0], FALLBACK[1], FALLBACK[2]]),
+        (("", FALLBACK[0], ""), [FALLBACK[0], FALLBACK[1], FALLBACK[2]]),
+        (("X", "", FALLBACK[0]), ["X", FALLBACK[0], FALLBACK[1]]),
+        ((FALLBACK[0].upper(), "", ""), [FALLBACK[0].upper(), FALLBACK[1], FALLBACK[2]]),
+    ],
+    ids=[
+        "all-set",
+        "trimmed",
+        "all-empty",
+        "middle-empty",
+        "repeats",
+        "first-is-fixed",
+        "second-repeats-fixed",
+        "repeats-the-pill-a-gap-took",
+        "casefold-against-fixed",
+    ],
+)
+def test_fill_slots_always_returns_three_distinct_pills(
+    slots: tuple[str, str, str], expected: list[str]
+) -> None:
+    texts = fill_slots(slots)
+
+    assert texts == expected
+    assert len({text.casefold() for text in texts}) == 3
+
+
+def exchange(lines: int) -> list[BaseMessage]:
+    return [
+        HumanMessage(f"ask {i}") if i % 2 == 0 else AIMessage(f"reply {i}") for i in range(lines)
+    ]
+
+
+def test_transcript_keeps_the_last_six_lines_by_default() -> None:
+    assert transcript(exchange(8)).splitlines() == [
+        "User: ask 2",
+        "Assistant: reply 3",
+        "User: ask 4",
+        "Assistant: reply 5",
+        "User: ask 6",
+        "Assistant: reply 7",
+    ]
+
+
+def test_transcript_keeps_the_last_limit_lines() -> None:
+    messages = exchange(8)
+
+    assert len(transcript(messages, limit=8).splitlines()) == 8
+    assert len(transcript(messages, limit=12).splitlines()) == 8
+    assert transcript(messages, limit=2).splitlines() == ["User: ask 6", "Assistant: reply 7"]
+    assert transcript(messages, limit=0) == ""
 
 
 async def test_the_title_comes_from_the_first_on_topic_message() -> None:
@@ -429,7 +536,7 @@ async def test_an_action_turn_skips_the_classify_model() -> None:
 
     events = await chat.say("Reject", {"type": "reject", "cardId": "c1"})
 
-    assert chat.provider.structured_calls == ["Pills"]
+    assert chat.provider.structured_calls == ["FollowUps"]
     assert (await chat.values())["messages"][-1].text == "What would you like to change?"
     assert (await chat.values())["greeting"] == "Sure thing."
     assert chat.provider.scripts["low"] == []
@@ -461,6 +568,26 @@ async def test_the_turn_runs_classify_then_welcome_then_answer_then_suggest() ->
 
     assert order == ["classify", "welcome", "answer", "suggest"]
     assert (await chat.values())["greeting"] == "On it."
+
+
+async def test_a_later_turn_skips_welcome_and_keeps_the_first_greeting() -> None:
+    chat = Chat()
+    chat.classify(classification(verdict="weather"))
+    chat.provider.scripts["low"].append(AIMessage("On it."))
+    chat.provider.scripts["answer"] += [AIMessage("First."), AIMessage("Second.")]
+    await chat.say("weather in Tokyo")
+    chat.provider.scripts["low"].append(AIMessage("Again."))
+    stream: AsyncIterator[Any] = chat.graph.astream(
+        cast("PlannerState", {"messages": [HumanMessage("and tomorrow")]}),
+        chat.config,
+        stream_mode="updates",
+    )
+
+    order = [name async for part in stream for name in part]
+
+    assert order == ["classify", "answer", "suggest"]
+    assert (await chat.values())["greeting"] == "On it."
+    assert len(chat.provider.scripts["low"]) == 1
 
 
 async def test_threads_of_different_users_are_isolated() -> None:

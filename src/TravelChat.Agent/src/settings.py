@@ -9,6 +9,7 @@ type Tier = Literal["low", "medium", "high"]
 
 TIERS: tuple[Tier, ...] = ("low", "medium", "high")
 DEFAULT_MCP_URL = "http://q-mcp:8080/mcp"
+DEFAULT_USER_URL = "http://q-user:8080"
 OPENAI_DEFAULT_MODEL = "gpt-5.4-mini"
 PROVIDER_MODELS: dict[Provider, dict[Tier, str]] = {
     "anthropic": {
@@ -48,6 +49,7 @@ class Settings(BaseSettings):
     azure_openai_api_version: str = ""
 
     mcp_url: str = DEFAULT_MCP_URL
+    user_url: str = DEFAULT_USER_URL
 
     @field_validator(
         "model_provider",
@@ -64,6 +66,7 @@ class Settings(BaseSettings):
         "azure_openai_endpoint",
         "azure_openai_api_version",
         "mcp_url",
+        "user_url",
         mode="before",
     )
     @classmethod

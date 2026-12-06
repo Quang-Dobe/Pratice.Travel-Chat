@@ -19,15 +19,34 @@ const data: AppData = {
 let logoutCalls = 0;
 let loaderCalls = 0;
 
+const ME_PATH = '*/api/users/me';
+const NO_PROFILE = { nationality: null, secondPassport: null, homeCity: null, language: null };
+const FULL_PROFILE = {
+  nationality: 'Vietnamese',
+  secondPassport: 'French',
+  homeCity: 'Hanoi',
+  language: 'Vietnamese',
+};
+
+function meWith(profile: Record<keyof typeof NO_PROFILE, string | null>) {
+  return { id: 'u-1', name: 'Ada', email: 'ada@example.invalid', profile };
+}
+
 const server = setupServer(
   http.post('*/auth/logout', () => {
     logoutCalls += 1;
     return new HttpResponse(null, { status: 204 });
   }),
   http.get('*/api/conversations/starters', () => HttpResponse.json({ enabled: true, items: [] })),
+  http.get(ME_PATH, () => HttpResponse.json(meWith(NO_PROFILE))),
 );
 
 const SWITCH_LABEL = 'Suggestions from my past trips';
+const NATIONALITY_LABEL = 'Nationality';
+const SECOND_PASSPORT_LABEL = 'Second passport';
+const HOME_CITY_LABEL = 'Home city or airport';
+const LANGUAGE_LABEL = 'Preferred language';
+const PROFILE_LABELS = [NATIONALITY_LABEL, SECOND_PASSPORT_LABEL, HOME_CITY_LABEL, LANGUAGE_LABEL];
 
 async function openProfile() {
   await userEvent.click(screen.getByRole('button', { name: 'Profile' }));
@@ -35,6 +54,12 @@ async function openProfile() {
   const toggle = within(dialog).getByLabelText(SWITCH_LABEL);
   await waitFor(() => expect(toggle).toBeEnabled());
   return { dialog, toggle };
+}
+
+async function openLoadedProfile() {
+  const { dialog } = await openProfile();
+  await waitFor(() => expect(within(dialog).getByLabelText(NATIONALITY_LABEL)).toBeEnabled());
+  return { dialog };
 }
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
@@ -203,5 +228,132 @@ describe('Sidebar', () => {
       ).toBeEnabled(),
     );
     expect(loaderCalls).toBe(0);
+  });
+
+  it('keeps the profile fields and buttons disabled until the profile loads', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get(ME_PATH, async () => {
+        await gate;
+        return HttpResponse.json(meWith(FULL_PROFILE));
+      }),
+    );
+    renderSidebar();
+
+    const { dialog } = await openProfile();
+
+    for (const label of PROFILE_LABELS) {
+      expect(within(dialog).getByLabelText(label)).toBeDisabled();
+    }
+    expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Delete profile' })).toBeDisabled();
+
+    release();
+
+    await waitFor(() => expect(within(dialog).getByLabelText(NATIONALITY_LABEL)).toBeEnabled());
+    expect(within(dialog).getByLabelText(NATIONALITY_LABEL)).toHaveValue('Vietnamese');
+    expect(within(dialog).getByRole('button', { name: 'Save' })).toBeEnabled();
+    expect(within(dialog).getByRole('button', { name: 'Delete profile' })).toBeEnabled();
+  });
+
+  it('shows the loaded profile values in their fields', async () => {
+    server.use(http.get(ME_PATH, () => HttpResponse.json(meWith(FULL_PROFILE))));
+    renderSidebar();
+
+    const { dialog } = await openLoadedProfile();
+
+    expect(within(dialog).getByLabelText(NATIONALITY_LABEL)).toHaveValue('Vietnamese');
+    expect(within(dialog).getByLabelText(SECOND_PASSPORT_LABEL)).toHaveValue('French');
+    expect(within(dialog).getByLabelText(HOME_CITY_LABEL)).toHaveValue('Hanoi');
+    expect(within(dialog).getByLabelText(LANGUAGE_LABEL)).toHaveValue('Vietnamese');
+  });
+
+  it('shows the error and keeps the fields disabled when the profile cannot load', async () => {
+    server.use(http.get(ME_PATH, () => new HttpResponse(null, { status: 500 })));
+    renderSidebar();
+
+    const { dialog } = await openProfile();
+
+    expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(NATIONALITY_LABEL)).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled();
+  });
+
+  it('sends PUT with trimmed values on save and shows the stored values', async () => {
+    let body: unknown;
+    server.use(
+      http.put(ME_PATH, async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({
+          profile: { ...NO_PROFILE, nationality: 'Vietnamese', homeCity: 'Hanoi' },
+        });
+      }),
+    );
+    renderSidebar();
+    const { dialog } = await openLoadedProfile();
+    const nationality = within(dialog).getByLabelText(NATIONALITY_LABEL);
+
+    await userEvent.type(nationality, '  Vietnamese  ');
+    await userEvent.type(within(dialog).getByLabelText(HOME_CITY_LABEL), ' Hanoi');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    expect(await within(dialog).findByText('Profile saved.')).toBeInTheDocument();
+    expect(body).toEqual({ ...NO_PROFILE, nationality: 'Vietnamese', homeCity: 'Hanoi' });
+    expect(nationality).toHaveValue('Vietnamese');
+    expect(within(dialog).getByLabelText(HOME_CITY_LABEL)).toHaveValue('Hanoi');
+    expect(within(dialog).getByLabelText(SECOND_PASSPORT_LABEL)).toHaveValue('');
+  });
+
+  it('sends four nulls on delete and empties the fields', async () => {
+    let body: unknown;
+    let puts = 0;
+    server.use(
+      http.get(ME_PATH, () => HttpResponse.json(meWith(FULL_PROFILE))),
+      http.put(ME_PATH, async ({ request }) => {
+        puts += 1;
+        body = await request.json();
+        return HttpResponse.json(meWith(NO_PROFILE));
+      }),
+    );
+    renderSidebar();
+    const { dialog } = await openLoadedProfile();
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete profile' }));
+
+    expect(await within(dialog).findByText('Profile deleted.')).toBeInTheDocument();
+    expect(puts).toBe(1);
+    expect(body).toEqual(NO_PROFILE);
+    for (const label of PROFILE_LABELS) {
+      expect(within(dialog).getByLabelText(label)).toHaveValue('');
+    }
+  });
+
+  it('shows the length error and keeps the values when the save gets a 422', async () => {
+    server.use(
+      http.get(ME_PATH, () => HttpResponse.json(meWith(FULL_PROFILE))),
+      http.put(ME_PATH, () =>
+        HttpResponse.json(
+          { title: 'Profile is invalid', status: 422, errors: { homeCity: ['too long'] } },
+          { status: 422 },
+        ),
+      ),
+    );
+    renderSidebar();
+    const { dialog } = await openLoadedProfile();
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    expect(
+      await within(dialog).findByText('Each field can hold at most 100 characters.'),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText('Profile saved.')).not.toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByLabelText(NATIONALITY_LABEL)).toBeEnabled());
+    expect(within(dialog).getByLabelText(NATIONALITY_LABEL)).toHaveValue('Vietnamese');
+    expect(within(dialog).getByLabelText(SECOND_PASSPORT_LABEL)).toHaveValue('French');
+    expect(within(dialog).getByLabelText(HOME_CITY_LABEL)).toHaveValue('Hanoi');
+    expect(within(dialog).getByLabelText(LANGUAGE_LABEL)).toHaveValue('Vietnamese');
   });
 });
