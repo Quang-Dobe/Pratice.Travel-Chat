@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.config import get_stream_writer
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.graph.deps import PlannerDeps
 from src.graph.state import PlannerState
@@ -18,6 +18,8 @@ from src.utils.trip import Trip, missing_fields, today
 logger = logging.getLogger(__name__)
 
 MAX_TITLE_LENGTH = 60
+MAX_NATIONALITY_LENGTH = 100
+MAX_LANGUAGE_LENGTH = 40
 
 CLASSIFY_PROMPT = """\
 Classify the latest user message of a travel and weather conversation. The input is tagged: \
@@ -40,7 +42,8 @@ interests, or a different, cheaper, or better flight or hotel. With a plan card 
 change is still plan: the planner rebuilds the card. When <last_assistant_message> asks where the \
 budget should go, a reply that names a part of the trip (the hotel, the flights, things to do, or \
 places) is plan. A clear request to add, apply, or include places or ideas from earlier turns in \
-the plan is plan, and so is the reply to an assistant question about which places to add.
+the plan is plan, and so is the reply to an assistant question about which places to add. A \
+request to get the plan in another language is plan.
 answer for questions, suggestions, and recommendations such as food spots, attractions, things to \
 do, or tips, and for weather questions. A question asking for suggestions or recommendations \
 stays answer even with a plan card on screen; only an instruction to put them in the plan is plan. \
@@ -52,6 +55,20 @@ even when it names an airline, a route, an origin or destination, or dates, beca
 people say does not change the trip. Earlier planning turns do not make a question a planning \
 request.
 </route>
+
+<nationality>
+Set nationality when the latest message names the passport or nationality a visa answer is for, \
+such as "for my friend who is French" -> French. A reply to <last_assistant_message> that asks \
+for the user's nationality or passport is a nationality too, even as a bare demonym such as \
+"Vietnamese" or "French". Otherwise leave it null: a destination or a city is not a nationality, \
+and neither is a language the user names as the language for replies.
+</nationality>
+
+<language>
+Set language when the latest message asks for replies or the plan in a named language, such as \
+"show my plan in Vietnamese" -> Vietnamese. Otherwise leave it null: the language the message is \
+written in is not a request, and neither is a nationality.
+</language>
 
 <examples>
 Assistant asked "Which city are you leaving from?"; user: "Hanoi" -> plan
@@ -78,6 +95,8 @@ After an answer listing cafes and museums; "add that one to the plan" -> answer
 "Find reviews of Vietjet on the Bangkok route" -> answer
 "Send me the plan as a docx" -> answer
 "Export it to excel" -> answer
+Assistant asked for your nationality; user: "Vietnamese" -> nationality Vietnamese
+With a plan card on screen; "Show my plan in Vietnamese" -> plan, language Vietnamese
 </examples>
 """
 
@@ -89,8 +108,27 @@ TITLE_PROMPT = (
 
 
 class Classification(BaseModel):
+    model_config = ConfigDict(
+        json_schema_mode_override="serialization",
+        json_schema_serialization_defaults_required=True,
+    )
+
     route: Literal["answer", "plan"]
     verdict: Literal["travel", "weather", "off_topic"]
+    nationality: str | None = Field(
+        default=None,
+        description=(
+            "The passport or nationality a visa answer is for, only when the latest message "
+            "names it; otherwise null."
+        ),
+    )
+    language: str | None = Field(
+        default=None,
+        description=(
+            "The language the latest message asks replies or the plan to be in, only when it "
+            "names one; otherwise null."
+        ),
+    )
 
 
 async def write_title(provider: ChatProvider, tier: Tier, text: str) -> str | None:
@@ -103,6 +141,16 @@ async def write_title(provider: ChatProvider, tier: Tier, text: str) -> str | No
         return None
     title = " ".join(str(reply.text).split()).strip("\"'“”‘’ .")
     return title[:MAX_TITLE_LENGTH].rstrip() or None
+
+
+def stated_nationality(decision: Classification) -> str | None:
+    nationality = (decision.nationality or "").strip()
+    return nationality if 0 < len(nationality) <= MAX_NATIONALITY_LENGTH else None
+
+
+def stated_language(decision: Classification) -> str | None:
+    language = (decision.language or "").strip()
+    return language if 0 < len(language) <= MAX_LANGUAGE_LENGTH else None
 
 
 def classify_input(state: PlannerState) -> str:
@@ -162,6 +210,10 @@ async def run(state: PlannerState, deps: PlannerDeps) -> dict[str, Any]:
         "verdict": decision.verdict,
         "route": decision.route,
     }
+    if (nationality := stated_nationality(decision)) is not None:
+        update["chat_nationality"] = nationality
+    if (language := stated_language(decision)) is not None:
+        update["chat_language"] = language
     if title is not None and decision.verdict != "off_topic":
         get_stream_writer()({"event": "title", "title": title})
         update["titled"] = True

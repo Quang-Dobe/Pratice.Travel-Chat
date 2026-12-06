@@ -10,15 +10,17 @@ from langchain_core.tools import BaseTool
 from langgraph.config import get_config, get_stream_writer
 
 from src.agents.base import CallGuard
+from src.briefing.tool import events_tool, visa_tool
 from src.exports.tool import ExportItem, export_tool
 from src.graph.deps import PlannerDeps
 from src.graph.state import PlanCard, PlannerState
 from src.utils.geo import GEOCODE_TOOL, geocode, geocode_tool
 from src.utils.messages import chat_history, final_message
-from src.utils.prompt import WARM_TONE, tag
+from src.utils.prompt import WARM_TONE, language_line, tag
 from src.utils.reviews import (
     FETCH_TOOL,
     Search,
+    SourceItem,
     hit_urls,
     hits_listing,
     located_pins,
@@ -39,7 +41,17 @@ FETCH_AGENT = "fetch_agent"
 ANSWER_AGENTS = ("weather", "places", "search", "fetch")
 ARTIFACT_AGENT = "artifact_agent"
 ARTIFACT_DOMAIN = "artifact"
-TURN_CAPS: dict[str, int] = {SEARCH_AGENT: 2, FETCH_AGENT: 2, ARTIFACT_AGENT: 1}
+VISA_AGENT = "visa_agent"
+VISA_DOMAIN = "visa"
+EVENTS_AGENT = "events_agent"
+EVENTS_DOMAIN = "events"
+TURN_CAPS: dict[str, int] = {
+    SEARCH_AGENT: 2,
+    FETCH_AGENT: 2,
+    ARTIFACT_AGENT: 1,
+    VISA_AGENT: 1,
+    EVENTS_AGENT: 1,
+}
 TURN_LIMIT_TEXT = "limit reached for this turn"
 FETCH_REFUSED = "only URLs from this turn's search results can be read"
 AUTO_FETCH_URLS = 3
@@ -78,6 +90,12 @@ URLs in your answer: the app shows the sources.
 they asked for (html, docx, excel, or csv; Excel or xlsx means excel). The app builds the file \
 from the latest plan card, so never ask which trip, which columns, or what to include. Never \
 write the download link: the app shows it.
+- For a question about visa or entry rules or a travel advisory, call visa_agent once with the \
+destination and which of them the user wants: the visa, the advisory, or both. If it says no \
+nationality is known, ask the user for their nationality and skip the visa answer. Never \
+present visa or advisory text as official: tell the user to check official sources. For a \
+question about events at a destination, call events_agent once with the destination and the \
+trip dates the user gave. Never write links or URLs: the app shows the sources.
 - Use the calculator for any arithmetic, such as totals, splits, and per-day costs.
 - Use the time tool for the current UTC date and time, to compare two dates, and for the number of \
 days between two dates.
@@ -112,7 +130,11 @@ def fetch_guard(allowed: set[str]) -> CallGuard:
 
 
 def answer_tools(
-    deps: PlannerDeps, allowed_urls: set[str] | None = None, export: BaseTool | None = None
+    deps: PlannerDeps,
+    allowed_urls: set[str] | None = None,
+    export: BaseTool | None = None,
+    visa: BaseTool | None = None,
+    events: BaseTool | None = None,
 ) -> list[BaseTool]:
     guard = fetch_guard(allowed_urls if allowed_urls is not None else set())
     agents = [
@@ -120,8 +142,10 @@ def answer_tools(
         for name in ANSWER_AGENTS
         if name in deps.agents
     ]
-    if export is not None and ARTIFACT_DOMAIN in deps.agents:
-        agents.append(deps.agents[ARTIFACT_DOMAIN].with_tools([export]).as_tool())
+    per_turn = ((ARTIFACT_DOMAIN, export), (VISA_DOMAIN, visa), (EVENTS_DOMAIN, events))
+    for domain, tool in per_turn:
+        if tool is not None and domain in deps.agents:
+            agents.append(deps.agents[domain].with_tools([tool]).as_tool())
     return [*deps.tools.local, *agents]
 
 
@@ -246,9 +270,16 @@ async def run(state: PlannerState, deps: PlannerDeps) -> dict[str, Any]:
     model = provider.model(deps.settings.answer_tier)
     readable: set[str] = set()
     made: list[ExportItem] = []
-    tools = answer_tools(deps, readable, turn_export(state, deps, made))
+    found: list[SourceItem] = []
+    export = turn_export(state, deps, made)
+    tools = answer_tools(
+        deps, readable, export, visa_tool(state, deps, found), events_tool(state, deps, found)
+    )
     by_name = {tool.name: tool for tool in tools}
     hint = tag("today", today().isoformat())
+    profile = state.get("profile")
+    if language := language_line(profile.get("language") if profile else None):
+        hint = f"{hint}\n{language}"
     messages: list[BaseMessage] = [
         provider.system(SYSTEM_PROMPT, hint),
         *chat_history(state["messages"]),
@@ -276,7 +307,7 @@ async def run(state: PlannerState, deps: PlannerDeps) -> dict[str, Any]:
             await _dispatch(turn, auto)
     searches, pages, uses = turn.searches, turn.pages, turn.uses
     text = PARAGRAPH_BREAK.join(texts) or NO_ANSWER
-    items = sources(searches, pages)
+    items = [*sources(searches, pages), *found]
     if items:
         get_stream_writer()({"event": "sources", "items": items})
     pinned: list[PlanCard] = []

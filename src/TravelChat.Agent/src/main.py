@@ -14,6 +14,7 @@ from psycopg_pool import AsyncConnectionPool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from src.agents.registry import build_agents
+from src.chat_summary.runner import SummaryRunner
 from src.conversations.router import router as conversations_router
 from src.graph.builder import build_graph
 from src.graph.deps import PlannerDeps
@@ -53,7 +54,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         app.state.pool = pool
         app.state.graph = build_graph(checkpointer, app.state.planner)
-        yield
+        app.state.summaries = SummaryRunner(app.state.planner, pool)
+        try:
+            yield
+        finally:
+            await app.state.summaries.drain()
 
 
 def problem(

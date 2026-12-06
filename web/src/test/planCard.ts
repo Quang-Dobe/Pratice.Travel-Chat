@@ -43,6 +43,7 @@ export function makeCard(overrides: Partial<PlanCard> = {}): PlanCard {
     picked: { flightId: 'f1', hotelId: 'h1' },
     days: [{ date: '2026-11-01', activities: ['Temple'], weather: '18C', costUsd: 90, stops: [] }],
     reviewPins: [],
+    briefing: null,
     budget: {
       flightUsd: 500,
       hotelUsd: 300,

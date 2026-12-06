@@ -23,6 +23,7 @@ import { initials } from '../components/initials';
 import { MessageBubble } from '../components/MessageBubble';
 import { SessionWarning } from '../components/SessionWarning';
 import {
+  applyBriefing,
   applyEvent,
   applyMapPins,
   type ChatMessage,
@@ -151,6 +152,8 @@ function ChatView({ conversation }: { conversation: Conversation | undefined }) 
       for await (const event of sendMessage(id, text, action, controller.signal)) {
         if (event.type === 'map_pins') {
           setMessages((previous) => applyMapPins(previous, event.cardId, event.pins));
+        } else if (event.type === 'briefing') {
+          setMessages((previous) => applyBriefing(previous, event.cardId, event.briefing));
         } else {
           applyToLast(event);
         }

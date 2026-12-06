@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from src.graph.deps import PlannerDeps
 from src.graph.state import PlannerState
 from src.utils.messages import last_user_message
-from src.utils.prompt import tag
+from src.utils.prompt import language_line, tag
 
 logger = logging.getLogger(__name__)
 
@@ -24,11 +24,12 @@ WELCOME_PROMPT = (
 
 async def run(state: PlannerState, deps: PlannerDeps) -> dict[str, Any]:
     last = last_user_message(state["messages"])
+    profile = state.get("profile")
+    content = tag("latest_message", last.text if last else "")
+    if language := language_line(profile.get("language") if profile else None):
+        content = f"{content}\n{language}"
     model = deps.chat().model(deps.settings.welcome_tier)
-    messages = [
-        SystemMessage(WELCOME_PROMPT),
-        HumanMessage(tag("latest_message", last.text if last else "")),
-    ]
+    messages = [SystemMessage(WELCOME_PROMPT), HumanMessage(content)]
     parts: list[str] = []
     try:
         async with asyncio.timeout(WELCOME_TIMEOUT_SECONDS):
@@ -41,11 +42,6 @@ async def run(state: PlannerState, deps: PlannerDeps) -> dict[str, Any]:
     return {"greeting": "".join(parts)}
 
 
-def attach(state: PlannerState) -> dict[str, Any]:
-    greeting = state.get("greeting") or ""
+def first_turn(state: PlannerState) -> bool:
     messages = state.get("messages") or []
-    last = messages[-1] if messages else None
-    if not greeting.strip() or not isinstance(last, AIMessage):
-        return {}
-    kwargs = {**last.additional_kwargs, GREETING: greeting}
-    return {"messages": [last.model_copy(update={"additional_kwargs": kwargs})]}
+    return not any(isinstance(message, AIMessage) for message in messages)

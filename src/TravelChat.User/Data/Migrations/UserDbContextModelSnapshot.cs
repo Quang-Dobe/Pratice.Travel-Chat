@@ -56,6 +56,53 @@ public partial class UserDbContextModelSnapshot : ModelSnapshot
 
             b.ToTable("users");
         });
+
+        modelBuilder.Entity("TravelChat.User.Data.UserProfile", b =>
+        {
+            b.Property<Guid>("UserId")
+                .ValueGeneratedNever()
+                .HasColumnType("uuid")
+                .HasColumnName("user_id");
+
+            b.Property<string>("HomeCity")
+                .HasMaxLength(100)
+                .HasColumnType("character varying(100)")
+                .HasColumnName("home_city");
+
+            b.Property<string>("Language")
+                .HasMaxLength(100)
+                .HasColumnType("character varying(100)")
+                .HasColumnName("language");
+
+            b.Property<string>("Nationality")
+                .HasMaxLength(100)
+                .HasColumnType("character varying(100)")
+                .HasColumnName("nationality");
+
+            b.Property<string>("SecondPassport")
+                .HasMaxLength(100)
+                .HasColumnType("character varying(100)")
+                .HasColumnName("second_passport");
+
+            b.Property<DateTimeOffset>("UpdatedAt")
+                .HasColumnType("timestamp with time zone")
+                .HasColumnName("updated_at");
+
+            b.HasKey("UserId")
+                .HasName("pk_user_profiles");
+
+            b.ToTable("user_profiles");
+        });
+
+        modelBuilder.Entity("TravelChat.User.Data.UserProfile", b =>
+        {
+            b.HasOne("TravelChat.User.Data.AppUser", null)
+                .WithOne()
+                .HasForeignKey("TravelChat.User.Data.UserProfile", "UserId")
+                .HasConstraintName("fk_user_profiles_users_user_id")
+                .OnDelete(DeleteBehavior.Cascade)
+                .IsRequired();
+        });
 #pragma warning restore 612, 618
     }
 }

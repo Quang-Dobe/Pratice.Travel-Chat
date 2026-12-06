@@ -1,4 +1,3 @@
-import asyncio
 from typing import Any, Literal
 from uuid import UUID
 
@@ -7,7 +6,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from src.graph import answer, classify, refuse, suggest, summarize, welcome
+from src.graph import answer, classify, refuse, suggest, welcome
 from src.graph.deps import PlannerDeps
 from src.graph.plan import build_plan
 from src.graph.state import PlannerState
@@ -32,6 +31,13 @@ def after_classify(state: PlannerState) -> Literal["refuse", "answer", "plan"]:
     return "answer"
 
 
+def route_after_classify(state: PlannerState) -> Literal["refuse", "welcome", "answer", "plan"]:
+    target = after_classify(state)
+    if target != "refuse" and welcome.first_turn(state):
+        return "welcome"
+    return target
+
+
 def build_graph(checkpointer: BaseCheckpointSaver[str], deps: PlannerDeps) -> ChatGraph:
     async def classify_node(state: PlannerState) -> dict[str, Any]:
         return await classify.run(state, deps)
@@ -46,10 +52,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[str], deps: PlannerDeps) -> Ch
         return await answer.run(state, deps)
 
     async def suggest_node(state: PlannerState) -> dict[str, Any]:
-        suggested, summarized = await asyncio.gather(
-            suggest.run(state, deps), summarize.run(state, deps)
-        )
-        return {**suggested, **summarized, **welcome.attach(state)}
+        return await suggest.run(state, deps)
 
     builder = StateGraph(PlannerState)
     builder.add_node(CLASSIFY, classify_node)
@@ -59,9 +62,7 @@ def build_graph(checkpointer: BaseCheckpointSaver[str], deps: PlannerDeps) -> Ch
     builder.add_node(PLAN, build_plan(deps))
     builder.add_node(SUGGEST, suggest_node)
     builder.add_edge(START, CLASSIFY)
-    builder.add_conditional_edges(
-        CLASSIFY, after_classify, {REFUSE: REFUSE, ANSWER: WELCOME, PLAN: WELCOME}
-    )
+    builder.add_conditional_edges(CLASSIFY, route_after_classify, [REFUSE, WELCOME, ANSWER, PLAN])
     builder.add_conditional_edges(WELCOME, after_classify, [ANSWER, PLAN])
     builder.add_edge(REFUSE, END)
     builder.add_edge(ANSWER, SUGGEST)

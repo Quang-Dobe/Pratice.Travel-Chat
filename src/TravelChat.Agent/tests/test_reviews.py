@@ -27,7 +27,7 @@ from src.utils.reviews import (
     top_hit_urls,
 )
 from src.utils.tools import RawCall, Tools
-from src.utils.trip import Budget, ReviewPin
+from src.utils.trip import Budget, Location, ReviewPin
 
 SEARCH = "search__web"
 FETCH = "fetch__page"
@@ -319,7 +319,7 @@ def make_card(pins: list[ReviewPin] | None = None) -> PlanCard:
 
 def test_located_pins_keep_only_the_names_that_were_found() -> None:
     candidates = [PinName(name="Ichiran", kind="restaurant"), PinName(name="Ghost", kind="place")]
-    found = {pin_query("Ichiran", "Tokyo"): {"lat": 35.6, "lon": 139.7}}
+    found = {pin_query("Ichiran", "Tokyo"): Location(lat=35.6, lon=139.7)}
 
     pins = located_pins(candidates, found, "Tokyo")
 

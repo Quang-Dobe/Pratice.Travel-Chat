@@ -1,6 +1,8 @@
+import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from contextlib import aclosing
 from datetime import datetime
 from typing import Annotated, Any, Literal, Self, cast
 from uuid import UUID
@@ -13,15 +15,16 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from pydantic.alias_generators import to_camel
 
 from src.auth import CurrentUser, CurrentUserDep
+from src.chat_summary.build import HandedTurn, handed_turn
 from src.conversations import repository
 from src.conversations.repository import ConversationRow
 from src.conversations.title import make_title
+from src.conversations.user import UserReader, UserReaderDep
 from src.exports import repository as exports_repository
 from src.exports.render import content_type
 from src.graph.builder import ChatGraph, thread_config
 from src.graph.deps import PlannerDeps
-from src.graph.state import Pill, PlanCard, PlannerState, card_payload
-from src.graph.welcome import GREETING
+from src.graph.state import Pill, PlanCard, PlannerState, Profile, VisaNeed, card_payload
 from src.starters import repository as starters_repository
 from src.utils.messages import ACTION, ARTIFACTS, SOURCES, TURN_TOOLS
 from src.utils.tools import tool_kind
@@ -36,7 +39,7 @@ TOKEN_NODES = frozenset({"welcome", "answer", "ask_missing", "ask_change", "ask_
 PARAGRAPH_BREAK = "\n\n"
 APP_TEXT = object()
 FORWARDED_EVENTS = frozenset(
-    {"tool_call", "plan_card", "pills", "notice", "sources", "map_pins", "artifact"}
+    {"tool_call", "plan_card", "briefing", "pills", "notice", "sources", "map_pins", "artifact"}
 )
 EXPORT_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -161,6 +164,40 @@ class BudgetItem(ApiModel):
     over_budget: bool
 
 
+class SourceLinkItem(ApiModel):
+    title: str
+    url: str
+
+
+class VisaItem(ApiModel):
+    passport: str
+    need: VisaNeed
+    kind: str
+    summary: str
+    links: list[SourceLinkItem]
+
+
+class AdvisoryItem(ApiModel):
+    issuer: str
+    summary: str
+    links: list[SourceLinkItem]
+
+
+class EventItem(ApiModel):
+    name: str
+    date: str
+    place: str
+    url: str
+    source: str
+
+
+class BriefingItem(ApiModel):
+    visa: VisaItem | None
+    needs_nationality: bool = False
+    advisory: AdvisoryItem | None
+    events: list[EventItem] = []
+
+
 class PlanCardItem(ApiModel):
     id: str
     status: Literal["open", "approved", "replaced"]
@@ -170,16 +207,12 @@ class PlanCardItem(ApiModel):
     days: list[DayItem]
     budget: BudgetItem
     review_pins: list[ReviewPinItem] = []
+    briefing: BriefingItem | None = None
 
 
 class PillItem(ApiModel):
     text: str
     action: str | None
-
-
-class SourceLinkItem(ApiModel):
-    title: str
-    url: str
 
 
 class SourceItem(ApiModel):
@@ -230,9 +263,13 @@ def _artifacts(message: AIMessage) -> list[ArtifactItem]:
 
 
 def _build_messages(
-    messages: Sequence[BaseMessage], cards: Sequence[PlanCard], pills: Sequence[Pill]
+    messages: Sequence[BaseMessage],
+    cards: Sequence[PlanCard],
+    pills: Sequence[Pill],
+    greeting: str = "",
 ) -> list[MessageItem]:
     by_message = {card["messageId"]: card for card in cards}
+    opening = greeting
     items: list[MessageItem] = []
     for message in messages:
         if isinstance(message, HumanMessage):
@@ -240,10 +277,11 @@ def _build_messages(
         elif isinstance(message, AIMessage) and message.text:
             card = by_message.get(message.id or "")
             plan_card = PlanCardItem.model_validate(card_payload(card)) if card else None
-            greeting = message.additional_kwargs.get(GREETING) or ""
+            lead = opening
+            opening = ""
             text = str(message.text)
-            if greeting.strip():
-                text = f"{greeting}{PARAGRAPH_BREAK}{text}"
+            if lead.strip():
+                text = f"{lead}{PARAGRAPH_BREAK}{text}"
             items.append(
                 MessageItem(
                     role="assistant",
@@ -267,18 +305,6 @@ def _log_first_words(conversation_id: UUID, started: float) -> None:
     logger.info("First words for conversation %s after %s ms", conversation_id, elapsed_ms)
 
 
-async def _save_summary(
-    request: Request, conversation: ConversationRow, user: CurrentUser, data: dict[str, Any]
-) -> None:
-    fields = {key: value for key, value in data.items() if key != "event"}
-    try:
-        await starters_repository.upsert_summary(
-            request.app.state.pool, conversation.id, user.uid, **fields
-        )
-    except Exception:
-        logger.exception("Saving the trip summary for conversation %s failed", conversation.id)
-
-
 async def _remember(request: Request, user: CurrentUser) -> bool:
     try:
         return await starters_repository.get_enabled(request.app.state.pool, user.uid)
@@ -287,68 +313,93 @@ async def _remember(request: Request, user: CurrentUser) -> bool:
         return False
 
 
+async def _user_profile(read_user: UserReader) -> Profile | None:
+    try:
+        return await read_user()
+    except Exception:
+        logger.exception("Reading the profile failed; continuing without it")
+        return None
+
+
+async def _finished_turn(
+    graph: ChatGraph, user: CurrentUser, conversation: ConversationRow
+) -> HandedTurn | None:
+    try:
+        snapshot = await graph.aget_state(thread_config(user.uid, conversation.id))
+    except Exception:
+        logger.exception("Reading the finished turn failed; not summarizing it")
+        return None
+    return handed_turn(snapshot.values)
+
+
 async def _stream_turn(
     request: Request,
     conversation: ConversationRow,
     user: CurrentUser,
     provider_errors: type[Exception],
     turn_input: PlannerState,
+    hand_off: bool,
 ) -> AsyncIterator[ServerSentEvent]:
     started = time.monotonic()
     graph: ChatGraph = request.app.state.graph
     config = thread_config(user.uid, conversation.id)
     if callbacks := tracing_callbacks():
         config["callbacks"] = callbacks
-    stream: AsyncIterator[Any] = graph.astream(
-        turn_input, config, stream_mode=STREAM_MODES, version="v2", subgraphs=True
+    stream = cast(
+        "AsyncGenerator[Any]",
+        graph.astream(turn_input, config, stream_mode=STREAM_MODES, version="v2", subgraphs=True),
     )
     last_source: object = None
     wrote_text = False
     logged = False
-    try:
-        async for part in stream:
-            if part["type"] == "messages":
-                chunk, metadata = part["data"]
-                if metadata.get("langgraph_node") in TOKEN_NODES and chunk.text:
-                    if chunk.id != last_source:
-                        last_source = chunk.id
-                        if wrote_text:
-                            yield _token(PARAGRAPH_BREAK)
-                    wrote_text = True
-                    if not logged:
-                        logged = True
-                        _log_first_words(conversation.id, started)
-                    yield _token(str(chunk.text))
-            elif part["type"] == "custom":
-                data: dict[str, Any] = part["data"]
-                name = data.get("event")
-                if name == "title":
-                    await repository.set_title(
-                        request.app.state.pool, conversation.id, user.uid, data["title"]
-                    )
-                elif name == "summary":
-                    await _save_summary(request, conversation, user, data)
-                elif name == "token":
-                    if last_source is not APP_TEXT:
-                        last_source = APP_TEXT
-                        if wrote_text:
-                            yield _token(PARAGRAPH_BREAK)
-                    wrote_text = True
-                    if not logged:
-                        logged = True
-                        _log_first_words(conversation.id, started)
-                    yield _token(str(data["text"]))
-                elif name in FORWARDED_EVENTS:
-                    yield ServerSentEvent(
-                        event=name,
-                        data={key: value for key, value in data.items() if key != "event"},
-                    )
-    except provider_errors, ConnectionError:
-        logger.exception("Model call failed during a chat turn")
-        yield _notice(UNAVAILABLE)
-    except Exception:
-        logger.exception("Chat turn failed")
-        yield _notice(UNAVAILABLE)
+    failed = False
+    async with aclosing(stream):
+        try:
+            async for part in stream:
+                if part["type"] == "messages":
+                    chunk, metadata = part["data"]
+                    if metadata.get("langgraph_node") in TOKEN_NODES and chunk.text:
+                        if chunk.id != last_source:
+                            last_source = chunk.id
+                            if wrote_text:
+                                yield _token(PARAGRAPH_BREAK)
+                        wrote_text = True
+                        if not logged:
+                            logged = True
+                            _log_first_words(conversation.id, started)
+                        yield _token(str(chunk.text))
+                elif part["type"] == "custom":
+                    data: dict[str, Any] = part["data"]
+                    name = data.get("event")
+                    if name == "title":
+                        await repository.set_title(
+                            request.app.state.pool, conversation.id, user.uid, data["title"]
+                        )
+                    elif name == "token":
+                        if last_source is not APP_TEXT:
+                            last_source = APP_TEXT
+                            if wrote_text:
+                                yield _token(PARAGRAPH_BREAK)
+                        wrote_text = True
+                        if not logged:
+                            logged = True
+                            _log_first_words(conversation.id, started)
+                        yield _token(str(data["text"]))
+                    elif name in FORWARDED_EVENTS:
+                        yield ServerSentEvent(
+                            event=name,
+                            data={key: value for key, value in data.items() if key != "event"},
+                        )
+        except provider_errors, ConnectionError:
+            logger.exception("Model call failed during a chat turn")
+            failed = True
+            yield _notice(UNAVAILABLE)
+        except Exception:
+            logger.exception("Chat turn failed")
+            failed = True
+            yield _notice(UNAVAILABLE)
+    if hand_off and not failed and (handed := await _finished_turn(graph, user, conversation)):
+        request.app.state.summaries.schedule(user.uid, conversation.id, handed)
     yield _done()
 
 
@@ -392,6 +443,7 @@ async def get_conversation(
         snapshot.values.get("messages", []),
         snapshot.values.get("cards") or [],
         snapshot.values.get("pills") or [],
+        snapshot.values.get("greeting") or "",
     )
     return ConversationDetail(**_to_item(conversation).model_dump(), messages=messages)
 
@@ -419,19 +471,26 @@ async def download_export(
 
 @router.post("/{conversation_id}/messages", response_class=EventSourceResponse)
 async def send_message(
-    body: SendRequest, conversation: OwnedConversation, request: Request, user: CurrentUserDep
+    body: SendRequest,
+    conversation: OwnedConversation,
+    request: Request,
+    user: CurrentUserDep,
+    read_user: UserReaderDep,
 ) -> AsyncIterator[ServerSentEvent]:
     deps: PlannerDeps = request.app.state.planner
     if deps.provider is None:
         yield _notice(NOT_CONFIGURED)
         yield _done()
         return
-    remember = await _remember(request, user)
+    remember, profile = await asyncio.gather(_remember(request, user), _user_profile(read_user))
     kwargs: dict[str, Any] = {}
     if body.action is not None:
         kwargs[ACTION] = body.action.model_dump(by_alias=True, exclude_none=True)
     message = HumanMessage(body.text, additional_kwargs=kwargs)
-    turn_input = cast("PlannerState", {"messages": [message], "remember": remember})
+    turn_input = cast(
+        "PlannerState", {"messages": [message], "remember": remember, "profile": profile}
+    )
     errors = deps.provider.errors
-    async for event in _stream_turn(request, conversation, user, errors, turn_input):
+    hand_off = remember and body.action is None
+    async for event in _stream_turn(request, conversation, user, errors, turn_input, hand_off):
         yield event

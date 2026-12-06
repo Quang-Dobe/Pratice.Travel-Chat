@@ -3,6 +3,7 @@ import logging
 import math
 import operator
 from collections.abc import Awaitable, Callable, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Literal, TypedDict
@@ -22,6 +23,7 @@ DOMAIN_SEPARATOR = "__"
 
 TOOL_KINDS: dict[str, str] = {"calculator": "calculate", "time": "calculate"}
 RETRIEVE_KIND = "retrieve"
+NOTICES_MUTED: ContextVar[bool] = ContextVar("notices_muted", default=False)
 
 BINARY_OPERATORS: dict[type[ast.operator], Callable[[float, float], float]] = {
     ast.Add: operator.add,
@@ -164,7 +166,7 @@ def with_events(inner: BaseTool) -> BaseTool:
             writer({"event": "tool_call", "kind": kind, "name": inner.name, "status": "finished"})
         if failure is not None:
             notice = _notice_for(str(failure))
-            if notice is not None:
+            if notice is not None and not NOTICES_MUTED.get():
                 writer({"event": "notice", "message": notice})
             raise failure
         return text

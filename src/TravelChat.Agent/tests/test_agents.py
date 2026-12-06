@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from html import unescape
 from typing import Any
 
+import pytest
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolCall, ToolMessage
@@ -115,7 +116,17 @@ async def test_an_agent_only_binds_and_runs_its_own_domain_tools() -> None:
 
     result = await agents["weather"].run("forecast for Tokyo")
 
-    assert set(agents) == {"flights", "hotels", "weather", "places", "search", "fetch", "artifact"}
+    assert set(agents) == {
+        "flights",
+        "hotels",
+        "weather",
+        "places",
+        "search",
+        "fetch",
+        "artifact",
+        "visa",
+        "events",
+    }
     assert provider.binds == [(["weather__forecast"], False)] * 2
     assert executed == ["Tokyo"]
     assert result.summary == "Sunny."
@@ -393,6 +404,83 @@ def test_the_artifact_spec_runs_on_the_helper_tier_with_one_call() -> None:
 
     assert (spec.name, spec.tier, spec.max_calls) == ("artifact_agent", "helper", 1)
     assert [tool.name for tool in spec.tools] == ["artifact__export"]
+
+
+BRIEFING_TOOLS = [("visa", "visa__briefing"), ("events", "events__briefing")]
+
+
+def briefing_stub(name: str, executed: list[str]) -> BaseTool:
+    async def briefing(destination: str) -> str:
+        executed.append(destination)
+        return "Briefing."
+
+    return StructuredTool.from_function(coroutine=briefing, name=name, description="Briefing.")
+
+
+def events_search_stub() -> BaseTool:
+    async def search(city: str) -> str:
+        return "[]"
+
+    return StructuredTool.from_function(
+        coroutine=search, name="events__search", description="Events."
+    )
+
+
+@pytest.mark.parametrize(("domain", "tool"), BRIEFING_TOOLS)
+def test_the_visa_and_events_specs_run_on_the_helper_tier_with_one_call(
+    domain: str, tool: str
+) -> None:
+    spec = next(spec for spec in SPECS if spec.domain == domain)
+
+    assert (spec.name, spec.tier, spec.max_calls) == (f"{domain}_agent", "helper", 1)
+    assert [item.name for item in spec.tools] == [tool]
+
+
+def test_the_visa_and_events_agents_come_after_the_four_on_the_answer_tier() -> None:
+    domains = [spec.domain for spec in SPECS]
+
+    assert domains[:4] == ["flights", "hotels", "weather", "places"]
+    assert domains[-3:] == ["artifact", "visa", "events"]
+
+
+@pytest.mark.parametrize(("domain", "tool"), BRIEFING_TOOLS)
+async def test_a_briefing_agent_has_no_tools_until_with_tools_gives_it_one(
+    domain: str, tool: str
+) -> None:
+    executed: list[str] = []
+    provider = FakeProvider([tool_reply(tool, {"destination": "Tokyo"}), AIMessage("Done.")])
+    stocked = Tools(domains={"events": [events_search_stub()]})
+    agent = build_agents(provider, stocked, make_settings())[domain]
+
+    without = await agent.run("what is on in Tokyo")
+    bound = agent.with_tools([events_search_stub(), briefing_stub(tool, executed)])
+    result = await bound.run("what is on in Tokyo")
+
+    assert without.summary == NO_TOOLS
+    assert without.calls == []
+    assert provider.binds == [([tool], False)] * 2
+    assert executed == ["Tokyo"]
+    assert result.summary == "Done."
+    assert result.calls == [(tool, "Briefing.", True)]
+
+
+@pytest.mark.parametrize(("domain", "tool"), BRIEFING_TOOLS)
+async def test_a_briefing_agent_runs_one_briefing_per_run(domain: str, tool: str) -> None:
+    executed: list[str] = []
+    calls = [
+        ToolCall(name=tool, args={"destination": "Tokyo"}, id="c1"),
+        ToolCall(name=tool, args={"destination": "Osaka"}, id="c2"),
+    ]
+    provider = FakeProvider([AIMessage(content="", tool_calls=calls), AIMessage("Done.")])
+    agent = build_agents(provider, Tools(), make_settings())[domain]
+
+    result = await agent.with_tools([briefing_stub(tool, executed)]).run("both")
+
+    assert executed == ["Tokyo"]
+    assert len(result.calls) == 1
+    refusal = provider.seen[1][-1]
+    assert isinstance(refusal, ToolMessage)
+    assert (refusal.status, refusal.content) == ("error", "limit reached")
 
 
 async def test_with_tools_binds_the_extra_tools_to_the_copy_only() -> None:

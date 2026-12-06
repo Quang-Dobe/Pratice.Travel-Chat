@@ -1,4 +1,4 @@
-import type { Message, ReviewPin } from '../api/schemas';
+import type { Briefing, Message, ReviewPin } from '../api/schemas';
 import type { StreamEvent } from '../api/sse';
 
 export type ChatMessage = Message & { notice?: string };
@@ -17,6 +17,14 @@ export function newMessage(role: Message['role'], text = ''): ChatMessage {
 
 export function latestCardIndex(messages: ChatMessage[]): number {
   return messages.findLastIndex((message) => message.planCard !== null);
+}
+
+function clearBriefingPending(message: ChatMessage): ChatMessage {
+  const { planCard } = message;
+  if (!planCard?.briefingPending) {
+    return message;
+  }
+  return { ...message, planCard: { ...planCard, briefingPending: false } };
 }
 
 export function applyEvent(message: ChatMessage, event: StreamEvent): ChatMessage {
@@ -42,7 +50,7 @@ export function applyEvent(message: ChatMessage, event: StreamEvent): ChatMessag
       };
     }
     case 'plan_card':
-      return { ...message, planCard: event.card };
+      return { ...message, planCard: { ...event.card, briefingPending: true } };
     case 'pills':
       return { ...message, pills: event.items };
     case 'notice':
@@ -51,8 +59,10 @@ export function applyEvent(message: ChatMessage, event: StreamEvent): ChatMessag
       return { ...message, sources: event.items };
     case 'artifact':
       return { ...message, artifacts: [...(message.artifacts ?? []), event.artifact] };
-    case 'map_pins':
     case 'done':
+      return clearBriefingPending(message);
+    case 'map_pins':
+    case 'briefing':
       return message;
   }
 }
@@ -76,6 +86,18 @@ export function applyMapPins(
             reviewPins: mergePins(message.planCard.reviewPins, incoming),
           },
         }
+      : message,
+  );
+}
+
+export function applyBriefing(
+  messages: ChatMessage[],
+  cardId: string,
+  briefing: Briefing,
+): ChatMessage[] {
+  return messages.map((message) =>
+    message.planCard?.id === cardId
+      ? { ...message, planCard: { ...message.planCard, briefing, briefingPending: false } }
       : message,
   );
 }

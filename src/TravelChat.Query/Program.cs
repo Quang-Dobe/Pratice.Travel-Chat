@@ -1,3 +1,4 @@
+using TravelChat.Query.Features.Events;
 using TravelChat.Query.Features.Fetch;
 using TravelChat.Query.Features.Flights;
 using TravelChat.Query.Features.Geocode;
@@ -44,6 +45,11 @@ builder.Services.AddSingleton<SearchService>();
 builder.Services.AddGuardedClient(FetchService.ClientName);
 builder.Services.AddSingleton<FetchService>();
 
+builder.Services.AddProviderClient(EventsService.SerpApiClient);
+builder.Services.AddProviderClient(EventsService.TicketmasterClient);
+builder.Services.AddProviderClient(EventsService.PredictHqClient);
+builder.Services.AddSingleton<EventsService>();
+
 var app = builder.Build();
 app.MapDefaultEndpoints();
 app.MapWeather();
@@ -53,6 +59,7 @@ app.MapHotels();
 app.MapGeocode();
 app.MapSearch();
 app.MapFetch();
+app.MapEvents();
 app.Run();
 
 public partial class Program;

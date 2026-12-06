@@ -59,6 +59,10 @@ async def run(state: PlannerState, deps: PlannerDeps) -> dict[str, Any]:
     details = state.get("details") or {}
     before = trip.get("brief") or Brief()
     brief, assumed = apply_updates(before, trip.get("assumed", []), details, today())
+    profile = state.get("profile")
+    home = profile.get("homeCity") if profile else None
+    if home and not brief.get("origin"):
+        brief["origin"] = home
     criteria, criteria_changes = _criteria(trip.get("criteria"), details)
     requested = cast("Change | None", state.get("change"))
     changes = [*criteria_changes, *([requested] if requested is not None else [])]

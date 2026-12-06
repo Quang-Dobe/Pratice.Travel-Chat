@@ -63,6 +63,7 @@ public sealed class MeEndpointTests(PostgresFixture postgres) : IAsyncLifetime
         body.Id.ShouldBe(id);
         body.Name.ShouldBe("Active User");
         body.Email.ShouldBe("active@example.invalid");
+        body.Profile.ShouldBe(new ProfileResponse(null, null, null, null));
     }
 
     [Fact]

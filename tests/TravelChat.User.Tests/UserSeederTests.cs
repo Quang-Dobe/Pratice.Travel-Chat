@@ -85,6 +85,33 @@ public sealed class UserSeederTests(PostgresFixture postgres) : IAsyncLifetime, 
         row.Email.ShouldBe("renamed@example.invalid");
     }
 
+    [Fact]
+    public async Task ResyncWithTheUserStillListedKeepsItsProfileRow()
+    {
+        await SyncAsync(Json((OidOne, "One", "one@example.invalid")));
+        var userId = (await ReadUsersAsync()).Single().Id;
+        var updatedAt = new DateTimeOffset(2026, 11, 24, 8, 0, 0, TimeSpan.Zero);
+        await AddProfileAsync(userId, updatedAt);
+
+        await SyncAsync(Json((OidOne, "Renamed", "renamed@example.invalid")));
+
+        await AssertProfileUnchangedAsync(userId, updatedAt);
+    }
+
+    [Fact]
+    public async Task ResyncWithTheUserRemovedKeepsItsProfileRow()
+    {
+        await SyncAsync(Json((OidOne, "One", "one@example.invalid"), (OidTwo, "Two", "two@example.invalid")));
+        var userId = (await ReadUsersAsync()).Single(u => u.Oid == OidTwo).Id;
+        var updatedAt = new DateTimeOffset(2026, 11, 24, 8, 0, 0, TimeSpan.Zero);
+        await AddProfileAsync(userId, updatedAt);
+
+        await SyncAsync(Json((OidOne, "One", "one@example.invalid")));
+
+        (await ReadUsersAsync()).Single(u => u.Oid == OidTwo).IsActive.ShouldBeFalse();
+        await AssertProfileUnchangedAsync(userId, updatedAt);
+    }
+
     [Theory]
     [InlineData("not json")]
     [InlineData("{}")]
@@ -133,5 +160,32 @@ public sealed class UserSeederTests(PostgresFixture postgres) : IAsyncLifetime, 
     {
         await using var db = postgres.CreateContext();
         return await db.Users.AsNoTracking().ToListAsync(TestContext.Current.CancellationToken);
+    }
+
+    private async Task AddProfileAsync(Guid userId, DateTimeOffset updatedAt)
+    {
+        await using var db = postgres.CreateContext();
+        db.Profiles.Add(new UserProfile
+        {
+            UserId = userId,
+            Nationality = "Vietnamese",
+            SecondPassport = "French",
+            HomeCity = "Hanoi",
+            Language = "vi",
+            UpdatedAt = updatedAt,
+        });
+        await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+    }
+
+    private async Task AssertProfileUnchangedAsync(Guid userId, DateTimeOffset updatedAt)
+    {
+        await using var db = postgres.CreateContext();
+        var profile = (await db.Profiles.AsNoTracking().ToListAsync(TestContext.Current.CancellationToken)).Single();
+        profile.UserId.ShouldBe(userId);
+        profile.Nationality.ShouldBe("Vietnamese");
+        profile.SecondPassport.ShouldBe("French");
+        profile.HomeCity.ShouldBe("Hanoi");
+        profile.Language.ShouldBe("vi");
+        profile.UpdatedAt.ShouldBe(updatedAt);
     }
 }

@@ -4,7 +4,7 @@ from typing import Any
 from src.graph.deps import PlannerDeps
 from src.graph.state import PlannerState
 from src.utils.messages import ask, chat_history, final_message
-from src.utils.prompt import WARM_TONE, section, tag
+from src.utils.prompt import WARM_TONE, language_line, section, tag
 from src.utils.trip import Brief, Trip, today
 
 ASK_BUDGET_PROMPT = f"""\
@@ -29,6 +29,9 @@ async def run(state: PlannerState, deps: PlannerDeps) -> dict[str, Any]:
     hint = section(
         "context", tag("today", today().isoformat()), tag("trip_brief", json.dumps(brief))
     )
+    profile = state.get("profile")
+    if language := language_line(profile.get("language") if profile else None):
+        hint = f"{hint}\n{language}"
     reply = await ask(
         deps.chat(),
         deps.settings.answer_tier,

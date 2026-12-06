@@ -15,6 +15,7 @@ public sealed class TravelToolsTests
 
     private static readonly string[] s_expectedNames =
         [
+            "events__search",
             "fetch__page",
             "flights__search",
             "geo__geocode",
@@ -24,8 +25,15 @@ public sealed class TravelToolsTests
             "weather__forecast",
         ];
 
+    private static readonly string[] s_untrustedToolMethods =
+        [
+            nameof(TravelTools.SearchWeb),
+            nameof(TravelTools.FetchPage),
+            nameof(TravelTools.EventsSearch),
+        ];
+
     [Fact]
-    public void ExposesExactlySevenToolsWithConventionalNames()
+    public void ExposesExactlyEightToolsWithConventionalNames()
     {
         var names = typeof(TravelTools)
             .GetMethods(BindingFlags.Public | BindingFlags.Instance)
@@ -379,9 +387,30 @@ public sealed class TravelToolsTests
     }
 
     [Fact]
+    public async Task EventsSearchSendsTheCityAndDatesAndPassesDataThrough()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        Uri? seen = null;
+        const string data = "[{\"name\":\"Jazz Night\",\"date\":\"2026-12-02\",\"place\":\"Blue Note Tokyo\",\"url\":\"https://a.example/e\",\"source\":\"serpapi\"}]";
+        var tools = ToolsWith(new FakeHandler(request =>
+        {
+            seen = request.RequestUri;
+            return Json(HttpStatusCode.OK, "{\"status\":\"ok\",\"message\":\"\",\"data\":" + data + "}");
+        }));
+
+        var result = await tools.EventsSearch("Tokyo", "2026-12-01", "2026-12-04", ct);
+
+        seen.ShouldNotBeNull();
+        seen.AbsolutePath.ShouldBe("/events/search");
+        Uri.UnescapeDataString(seen.Query).ShouldBe("?city=Tokyo&start=2026-12-01&end=2026-12-04");
+        result.IsError.ShouldNotBe(true);
+        TextOf(result).ShouldBe(data);
+    }
+
+    [Fact]
     public void WebToolDescriptionsSayTheResultIsUntrusted()
     {
-        foreach (var name in new[] { nameof(TravelTools.SearchWeb), nameof(TravelTools.FetchPage) })
+        foreach (var name in s_untrustedToolMethods)
         {
             var description = typeof(TravelTools).GetMethod(name)!
                 .GetCustomAttribute<System.ComponentModel.DescriptionAttribute>()!.Description;
